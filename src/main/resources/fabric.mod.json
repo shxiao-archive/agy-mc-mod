@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "id": "agyterminal",
+  "version": "${version}",
+  "name": "Agy Terminal & MCP",
+  "description": "In-game interactive Antigravity (agy) CLI terminal GUI and embedded Minecraft MCP server.",
+  "authors": [
+    "shxiao"
+  ],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.agy.mc.AgyTerminalMod"
+    ],
+    "client": [
+      "com.agy.mc.client.AgyTerminalClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.2",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

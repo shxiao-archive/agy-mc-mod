@@ -1,0 +1,213 @@
+package com.agy.mc.command;
+
+import com.agy.mc.AgyTerminalMod;
+import com.agy.mc.config.AgyConfig;
+import com.agy.mc.mcp.MinecraftMcpServer;
+import com.agy.mc.network.TerminalPayloads;
+import com.agy.mc.session.AgySessionManager;
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.ChatFormatting;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.network.chat.Style;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.Permission;
+import net.minecraft.server.permissions.Permissions;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+public final class AgyCommand {
+    private AgyCommand() {}
+
+    public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("agy")
+                .requires(AgyCommand::hasPermission)
+                .executes(ctx -> openTerminal(ctx.getSource(), false))
+                .then(Commands.literal("restart").executes(ctx -> openTerminal(ctx.getSource(), true)))
+                .then(Commands.literal("stop").executes(ctx -> stopTerminal(ctx.getSource())))
+                .then(Commands.literal("status").executes(ctx -> showStatus(ctx.getSource())))
+                .then(Commands.literal("project")
+                        .executes(ctx -> listProjects(ctx.getSource()))
+                        .then(Commands.argument("target", StringArgumentType.greedyString())
+                                .suggests((ctx, builder) -> {
+                                    List<String> suggestions = new ArrayList<>();
+                                    suggestions.add("default");
+                                    AgyConfig cfg = AgyTerminalMod.getConfig();
+                                    if (cfg != null && cfg.projects != null) {
+                                        suggestions.addAll(cfg.projects.keySet());
+                                    }
+                                    return SharedSuggestionProvider.suggest(suggestions, builder);
+                                })
+                                .executes(ctx -> switchProject(
+                                        ctx.getSource(),
+                                        StringArgumentType.getString(ctx, "target")
+                                )))));
+    }
+
+    public static boolean hasPermission(CommandSourceStack source) {
+        AgyConfig cfg = AgyTerminalMod.getConfig();
+        if (cfg == null || !cfg.requireOp) {
+            return true;
+        }
+        Permission required = switch (cfg.minPermissionLevel) {
+            case 1 -> Permissions.COMMANDS_MODERATOR;
+            case 3 -> Permissions.COMMANDS_ADMIN;
+            case 4 -> Permissions.COMMANDS_OWNER;
+            default -> Permissions.COMMANDS_GAMEMASTER;
+        };
+        return source.permissions().hasPermission(required);
+    }
+
+    private static int openTerminal(CommandSourceStack source, boolean restart) {
+        ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            source.sendFailure(Component.literal("This command must be run by a player in-game."));
+            return 0;
+        }
+        if (!ServerPlayNetworking.canSend(player, TerminalPayloads.OpenTerminalPayload.TYPE)) {
+            source.sendFailure(Component.literal(
+                    "[Agy Terminal] 你的 Minecraft 客户端未安装 agy-terminal Mod，无法打开游戏内终端 GUI。请将同一个 mod jar 放入客户端 mods 文件夹！"));
+            return 0;
+        }
+
+        AgySessionManager mgr = AgyTerminalMod.getSessionManager();
+        if (mgr == null) {
+            source.sendFailure(Component.literal("[Agy Terminal] Session manager is not initialized."));
+            return 0;
+        }
+        if (restart) {
+            mgr.stopSession(player.getUUID());
+        }
+        boolean running = mgr.hasActiveSession(player.getUUID());
+        MinecraftMcpServer mcp = AgyTerminalMod.getMcpServer();
+        String projectLabel = mgr.getCurrentProjectLabel(player);
+        String status = projectLabel + " | MCP: " + (mcp != null && mcp.isRunning() ? "ON" : "OFF");
+
+        ServerPlayNetworking.send(player, new TerminalPayloads.OpenTerminalPayload(running, status));
+        return 1;
+    }
+
+    private static int listProjects(CommandSourceStack source) {
+        ServerPlayer player = source.getPlayer();
+        AgySessionManager mgr = AgyTerminalMod.getSessionManager();
+        AgyConfig cfg = AgyTerminalMod.getConfig();
+        if (player == null || mgr == null || cfg == null) {
+            source.sendFailure(Component.literal("This command must be run by a player in-game."));
+            return 0;
+        }
+
+        String label = mgr.getCurrentProjectLabel(player);
+        String target = mgr.getCurrentProjectTarget(player);
+        String currentDesc = target.isBlank()
+                ? label + (cfg.isolatePlayerWorkspaces ? " (独立默认目录)" : " (共享默认目录)")
+                : label + " -> " + target;
+
+        source.sendSuccess(() -> Component.literal("=== Agy 项目工作区 ===").withStyle(ChatFormatting.AQUA), false);
+        source.sendSuccess(() -> Component.literal("• 当前项目: " + currentDesc).withStyle(ChatFormatting.GREEN), false);
+        source.sendSuccess(() -> clickableSwitch("default", "个人默认独立目录"), false);
+
+        if (cfg.projects != null && !cfg.projects.isEmpty()) {
+            for (Map.Entry<String, String> entry : cfg.projects.entrySet()) {
+                source.sendSuccess(() -> clickableSwitch(entry.getKey(), entry.getValue()), false);
+            }
+        }
+        source.sendSuccess(() -> Component.literal("用法: /agy project <预设名 | 个人子项目名 | 允许的路径>")
+                .withStyle(ChatFormatting.GRAY), false);
+        return 1;
+    }
+
+    private static Component clickableSwitch(String name, String desc) {
+        String cmd = "/agy project " + name;
+        return Component.literal("  ")
+                .append(Component.literal("[" + name + "]").setStyle(
+                        Style.EMPTY
+                                .withColor(ChatFormatting.GOLD)
+                                .withUnderlined(true)
+                                .withClickEvent(new ClickEvent.RunCommand(cmd))
+                                .withHoverEvent(new HoverEvent.ShowText(Component.literal("点击切换到 " + name + "\n" + desc)))
+                ))
+                .append(Component.literal(" " + desc).withStyle(ChatFormatting.GRAY));
+    }
+
+    private static int switchProject(CommandSourceStack source, String target) {
+        ServerPlayer player = source.getPlayer();
+        AgySessionManager mgr = AgyTerminalMod.getSessionManager();
+        if (player == null || mgr == null) {
+            source.sendFailure(Component.literal("This command must be run by a player in-game."));
+            return 0;
+        }
+
+        AgySessionManager.ProjectSwitchResult result = mgr.selectProject(player, target);
+        if (!result.ok()) {
+            source.sendFailure(Component.literal("[Agy] 切换失败: " + result.error()));
+            return 0;
+        }
+
+        String display = result.target().isBlank() ? result.label() + " (默认独立目录)" : result.label() + " (" + result.target() + ")";
+        source.sendSuccess(() -> Component.literal("[Agy] 已切换项目到: " + display).withStyle(ChatFormatting.GREEN), false);
+
+        // If client has the mod, reopen terminal immediately in the newly selected project
+        if (ServerPlayNetworking.canSend(player, TerminalPayloads.OpenTerminalPayload.TYPE)) {
+            MinecraftMcpServer mcp = AgyTerminalMod.getMcpServer();
+            String status = result.label() + " | MCP: " + (mcp != null && mcp.isRunning() ? "ON" : "OFF");
+            ServerPlayNetworking.send(player, new TerminalPayloads.OpenTerminalPayload(false, status));
+        }
+        return 1;
+    }
+
+    private static int stopTerminal(CommandSourceStack source) {
+        ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            source.sendFailure(Component.literal("This command must be run by a player."));
+            return 0;
+        }
+        AgySessionManager mgr = AgyTerminalMod.getSessionManager();
+        if (mgr != null) {
+            mgr.stopSessionAndNotify(player);
+        }
+        source.sendSuccess(() -> Component.literal("[Agy Terminal] 已停止当前 agy 终端会话。").withStyle(ChatFormatting.YELLOW), false);
+        return 1;
+    }
+
+    private static int showStatus(CommandSourceStack source) {
+        AgyConfig cfg = AgyTerminalMod.getConfig();
+        MinecraftMcpServer mcp = AgyTerminalMod.getMcpServer();
+        AgySessionManager mgr = AgyTerminalMod.getSessionManager();
+        boolean mcpUp = mcp != null && mcp.isRunning();
+        int active = mgr != null ? mgr.getActiveSessionCount() : 0;
+
+        source.sendSuccess(() -> Component.literal("=== Agy Terminal & MCP Status ===").withStyle(ChatFormatting.AQUA), false);
+        ServerPlayer player = source.getPlayer();
+        if (player != null && mgr != null) {
+            String proj = mgr.getCurrentProjectLabel(player);
+            source.sendSuccess(() -> Component.literal("• 当前项目: " + proj
+                    + (cfg.isolatePlayerWorkspaces ? " (玩家目录独立)" : "")).withStyle(ChatFormatting.GREEN), false);
+        }
+        source.sendSuccess(() -> Component.literal("• Backend Mode: " + cfg.agyMode
+                + ("bridge".equalsIgnoreCase(cfg.agyMode)
+                ? " (" + cfg.bridgeHost + ":" + cfg.bridgePort + ")"
+                : " (" + cfg.agyCommand + ")")).withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("• Active PTY Sessions: " + active).withStyle(ChatFormatting.GRAY), false);
+        source.sendSuccess(() -> Component.literal("• MCP: " + (mcpUp ? "运行中 @ " + mcp.getEndpointUrl() + " (32 tools)" : "未启动"))
+                .withStyle(mcpUp ? ChatFormatting.GREEN : ChatFormatting.RED), false);
+        if (mcpUp) {
+            String addCmd = "agy mcp add --type http -H \"Authorization: Bearer " + cfg.mcpAuthToken + "\" minecraft " + mcp.getEndpointUrl();
+            source.sendSuccess(() -> Component.literal("[点击复制 MCP 注册命令]").setStyle(
+                    Style.EMPTY
+                            .withColor(ChatFormatting.GOLD)
+                            .withUnderlined(true)
+                            .withClickEvent(new ClickEvent.CopyToClipboard(addCmd))
+                            .withHoverEvent(new HoverEvent.ShowText(Component.literal("Click to copy:\n" + addCmd)))
+            ), false);
+        }
+        return 1;
+    }
+}
