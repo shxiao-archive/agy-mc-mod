@@ -12,6 +12,21 @@ base {
 
 repositories {
     mavenCentral()
+    exclusiveContent {
+        forRepository {
+            ivy {
+                name = "Baritone releases"
+                url = "https://github.com/cabaletta/baritone/releases/download"
+                patternLayout { artifact "v[revision]/[module]-[revision].[ext]" }
+                metadataSources { artifact() }
+            }
+        }
+        filter { includeGroup "cabaletta" }
+    }
+}
+
+configurations {
+    baritone
 }
 
 loom {
@@ -25,13 +40,35 @@ loom {
     }
 }
 
+// In-game tests with a real client: ./gradlew runClientGameTest [-PwithBaritone] [-PonlyTests=regex]
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = "agyterminal-test"
+        enableGameTests = false
+        enableClientGameTests = true
+        eula = true
+    }
+}
+
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
+    // Optional at runtime and not part of the jar: only BaritoneMotor uses it. As a file, because Loom would look for metadata it lacks.
+    baritone "cabaletta:baritone-api-fabric:${project.baritone_version}"
+    clientCompileOnly files(configurations.baritone)
+
+    testImplementation sourceSets.client.output
+    testRuntimeOnly files(sourceSets.client.compileClasspath)
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+loom.runs.named("clientGameTest") {
+    if (project.hasProperty("withBaritone")) property "fabric.addMods", configurations.baritone.singleFile.absolutePath
+    if (project.hasProperty("onlyTests")) property "agy.test.only", project.property("onlyTests")
 }
 
 test {

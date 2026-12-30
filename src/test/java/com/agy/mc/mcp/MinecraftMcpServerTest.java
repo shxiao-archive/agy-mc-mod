@@ -10,6 +10,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -35,11 +36,14 @@ class MinecraftMcpServerTest {
             }
 
             @Override
-            public MinecraftMcpTools.ToolCallResult callTool(String name, JsonObject arguments, String caller) {
+            public ToolCallResult callTool(String name, JsonObject arguments, String caller) {
                 if ("get_server_status".equals(name)) {
-                    return MinecraftMcpTools.ToolCallResult.ok("{\"tps\":20.0,\"caller\":\"" + caller + "\"}");
+                    return ToolCallResult.ok("{\"tps\":20.0,\"caller\":\"" + caller + "\"}");
                 }
-                return MinecraftMcpTools.ToolCallResult.error("Unknown tool: " + name);
+                if ("capture_pov".equals(name)) {
+                    return ToolCallResult.image(new JsonObject(), new byte[]{(byte) 0xFF, (byte) 0xD8, 1});
+                }
+                return ToolCallResult.error("Unknown tool: " + name);
             }
         };
 
@@ -119,6 +123,23 @@ class MinecraftMcpServerTest {
             assertFalse(callResult.get("isError").getAsBoolean());
             assertTrue(callResult.getAsJsonArray("content").get(0).getAsJsonObject().get("text").getAsString().contains("20.0"));
             assertTrue(callResp.body().contains("Alice"), "The tool must know whose terminal called it");
+
+            // 6. an image comes as its own content block
+            HttpResponse<String> imageResp = client.send(
+                    HttpRequest.newBuilder(mcpUri)
+                            .header("Content-Type", "application/json")
+                            .header("Authorization", "Bearer test-secret-token")
+                            .header("Mcp-Session-Id", sessionId)
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"capture_pov\"}}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            JsonArray content = JsonParser.parseString(imageResp.body()).getAsJsonObject().getAsJsonObject("result").getAsJsonArray("content");
+            JsonObject image = content.get(1).getAsJsonObject();
+            assertEquals("text", content.get(0).getAsJsonObject().get("type").getAsString());
+            assertEquals("image", image.get("type").getAsString());
+            assertEquals("image/jpeg", image.get("mimeType").getAsString());
+            assertArrayEquals(new byte[]{(byte) 0xFF, (byte) 0xD8, 1}, Base64.getDecoder().decode(image.get("data").getAsString()));
         } finally {
             server.stop();
         }

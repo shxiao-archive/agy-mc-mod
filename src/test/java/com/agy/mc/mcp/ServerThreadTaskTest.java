@@ -18,7 +18,7 @@ class ServerThreadTaskTest {
         AtomicInteger runs = new AtomicInteger();
 
         IllegalStateException error = assertThrows(IllegalStateException.class,
-                () -> MinecraftMcpTools.runOn(frozenServer::add, runs::incrementAndGet, 0, 1));
+                () -> ServerThread.runOn(frozenServer::add, runs::incrementAndGet, 0, 1));
         assertTrue(error.getMessage().contains("cancelled"), error.getMessage());
 
         frozenServer.remove().run();
@@ -28,7 +28,7 @@ class ServerThreadTaskTest {
     @Test
     void anActionThatAlreadyStartedStillReportsItsResult() {
         CompletableFuture<Void> started = new CompletableFuture<>();
-        String result = MinecraftMcpTools.runOn(task -> {
+        String result = ServerThread.runOn(task -> {
             Thread.ofVirtual().start(task);
             started.join();
         }, () -> {
@@ -41,7 +41,7 @@ class ServerThreadTaskTest {
 
     @Test
     void keepsTheOriginalErrorMessage() {
-        assertEquals("bad y", assertThrows(IllegalArgumentException.class, () -> MinecraftMcpTools.runOn(Runnable::run, () -> {
+        assertEquals("bad y", assertThrows(IllegalArgumentException.class, () -> ServerThread.runOn(Runnable::run, () -> {
             throw new IllegalArgumentException("bad y");
         }, 1, 1)).getMessage());
     }

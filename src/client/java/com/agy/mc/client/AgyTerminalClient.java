@@ -1,6 +1,8 @@
 package com.agy.mc.client;
 
+import com.agy.mc.client.baritone.BaritoneLink;
 import com.agy.mc.network.TerminalPayloads;
+import com.agy.mc.protocol.AgentPayloads;
 import com.agy.mc.terminal.TerminalBuffer;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -48,13 +50,18 @@ public class AgyTerminalClient implements ClientModInitializer {
                 context.client().execute(() -> ClientPlayerController.handlePath(context.client(), payload))
         );
 
+        ClientPlayNetworking.registerGlobalReceiver(AgentPayloads.AgentRequest.TYPE, (payload, context) ->
+                context.client().execute(() -> ClientAgent.handle(context.client(), payload))
+        );
+
         ClientTickEvents.START_CLIENT_TICK.register(ClientPlayerController::tick);
+        BaritoneLink.exitAfter(Thread.currentThread());
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             sessionRunning = false;
             statusText = "Disconnected";
             BUFFER.clear();
-            ClientPlayerController.stop(client);
+            ClientPlayerController.onDisconnect(client);
         });
     }
 

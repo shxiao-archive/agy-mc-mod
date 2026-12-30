@@ -201,12 +201,13 @@ class BridgeTest(unittest.TestCase):
 
     def test_relay_names_the_player_and_reports_an_unreachable_server(self):
         seen = []
+        size = 1
 
         class Mod(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen.append((self.headers["X-Agy-Player"], self.headers["Authorization"]))
-                body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": "✓"}).encode() if "id" in request else b""
+                body = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": "✓" * size}).encode() if "id" in request else b""
                 self.send_response(200 if body else 202)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -230,6 +231,8 @@ class BridgeTest(unittest.TestCase):
 
         self.assertEqual([{"jsonrpc": "2.0", "id": 7, "result": "✓"}], relay(f"http://127.0.0.1:{mod.server_port}/mcp"))
         self.assertEqual([("Alice", "Bearer t")] * 2, seen)
+        size = 1_500_000  # more than the largest picture of capture_pov
+        self.assertEqual(size, len(relay(f"http://127.0.0.1:{mod.server_port}/mcp")[0]["result"]))
         failed = relay(f"http://127.0.0.1:{free_port()}/mcp")
         self.assertEqual([7], [reply["id"] for reply in failed])
         self.assertIn("unreachable", failed[0]["error"]["message"])

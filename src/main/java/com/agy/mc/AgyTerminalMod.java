@@ -1,14 +1,21 @@
 package com.agy.mc;
 
+import com.agy.mc.agent.AutoNotifier;
+import com.agy.mc.agent.ClientLink;
+import com.agy.mc.agent.EventFeed;
+import com.agy.mc.agent.GameEvents;
 import com.agy.mc.command.AgyCommand;
 import com.agy.mc.config.AgyConfig;
 import com.agy.mc.mcp.MinecraftMcpServer;
 import com.agy.mc.mcp.MinecraftMcpTools;
+import com.agy.mc.mcp.tools.ToolEnv;
 import com.agy.mc.network.TerminalPayloads;
+import com.agy.mc.protocol.AgentPayloads;
 import com.agy.mc.session.AgySessionManager;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
@@ -16,6 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
+import java.util.UUID;
 
 public class AgyTerminalMod implements ModInitializer {
     public static final String MOD_ID = "agyterminal";
@@ -24,12 +32,18 @@ public class AgyTerminalMod implements ModInitializer {
     private static volatile AgyConfig config;
     private static volatile MinecraftMcpServer mcpServer;
     private static volatile AgySessionManager sessionManager;
+    private static volatile MinecraftMcpTools tools;
+    private static volatile EventFeed events;
+    private static volatile ClientLink clientLink;
+    private static volatile AutoNotifier notifier;
 
     @Override
     public void onInitialize() {
         Path configPath = getConfigPath();
         config = AgyConfig.load(configPath);
         TerminalPayloads.registerTypes();
+        AgentPayloads.registerTypes();
+        GameEvents.register();
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
                 AgyCommand.register(dispatcher)
@@ -82,11 +96,47 @@ public class AgyTerminalMod implements ModInitializer {
             }
         });
 
+        ServerPlayNetworking.registerGlobalReceiver(AgentPayloads.AgentResponse.TYPE, (payload, context) -> {
+            ClientLink link = clientLink;
+            if (link != null) link.onResponse(context.player().getUUID(), payload.id(), payload.json());
+        });
+
+        ServerPlayNetworking.registerGlobalReceiver(AgentPayloads.AgentImagePart.TYPE, (payload, context) -> {
+            ClientLink link = clientLink;
+            if (link != null) link.onImagePart(context.player().getUUID(), payload.id(), payload.data());
+        });
+
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            AutoNotifier auto = notifier;
+            if (auto != null && server.getTickCount() % 20 == 0) auto.tick(System.currentTimeMillis());
+        });
+
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             config = AgyConfig.load(getConfigPath());
+            events = new EventFeed();
+            clientLink = new ClientLink();
+            notifier = new AutoNotifier(events, new AutoNotifier.Terminal() {
+                @Override
+                public boolean isRunning(UUID player) {
+                    AgySessionManager mgr = sessionManager;
+                    return mgr != null && mgr.hasActiveSession(player);
+                }
+
+                @Override
+                public long typingUntil(UUID player) {
+                    AgySessionManager mgr = sessionManager;
+                    return mgr == null ? 0 : mgr.typingUntil(player);
+                }
+
+                @Override
+                public void submit(UUID player, String line) {
+                    AgySessionManager mgr = sessionManager;
+                    if (mgr != null) mgr.submitLine(player, line);
+                }
+            });
+            tools = new MinecraftMcpTools(new ToolEnv(server, config, clientLink, events, notifier));
             if (config.mcpEnabled && config.loadError == null) {
                 try {
-                    MinecraftMcpTools tools = new MinecraftMcpTools(server, config);
                     MinecraftMcpServer mcp = new MinecraftMcpServer(config, tools);
                     mcp.start();
                     mcpServer = mcp;
@@ -106,9 +156,16 @@ public class AgyTerminalMod implements ModInitializer {
         });
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
+            UUID player = handler.getPlayer().getUUID();
             AgySessionManager mgr = sessionManager;
             if (mgr != null) {
-                mgr.stopSession(handler.getPlayer().getUUID());
+                mgr.stopSession(player);
+            }
+            if (events != null) {
+                notifier.setEnabled(player, false);
+                clientLink.onDisconnect(player);
+                events.forget(player);
+                GameEvents.forget(player);
             }
         });
 
@@ -121,11 +178,35 @@ public class AgyTerminalMod implements ModInitializer {
                 mcpServer.stop();
                 mcpServer = null;
             }
+            notifier = null;
+            events = null;
         });
     }
 
     public static Path getConfigPath() {
         return FabricLoader.getInstance().getConfigDir().resolve("agy-terminal.json");
+    }
+
+    public static String version() {
+        return FabricLoader.getInstance().getModContainer(MOD_ID)
+                .map(mod -> mod.getMetadata().getVersion().getFriendlyString()).orElse("dev");
+    }
+
+    /** Null while no server runs, like the other getters. */
+    public static EventFeed getEvents() {
+        return events;
+    }
+
+    public static ClientLink getClientLink() {
+        return clientLink;
+    }
+
+    public static AutoNotifier getNotifier() {
+        return notifier;
+    }
+
+    public static int getToolCount() {
+        return tools == null ? 0 : tools.size();
     }
 
     public static AgyConfig getConfig() {

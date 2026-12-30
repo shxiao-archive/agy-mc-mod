@@ -1,10 +1,13 @@
 package com.agy.mc.command;
 
 import com.agy.mc.AgyTerminalMod;
+import com.agy.mc.agent.AutoNotifier;
+import com.agy.mc.agent.ClientLink;
 import com.agy.mc.config.AgyConfig;
 import com.agy.mc.mcp.MinecraftMcpServer;
 import com.agy.mc.network.TerminalPayloads;
 import com.agy.mc.session.AgySessionManager;
+import com.google.gson.JsonObject;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -34,6 +37,15 @@ public final class AgyCommand {
                 .then(Commands.literal("restart").executes(ctx -> openTerminal(ctx.getSource(), true)))
                 .then(Commands.literal("stop").executes(ctx -> stopTerminal(ctx.getSource())))
                 .then(Commands.literal("status").executes(ctx -> showStatus(ctx.getSource())))
+                .then(Commands.literal("auto")
+                        .executes(ctx -> showAuto(ctx.getSource()))
+                        .then(Commands.literal("on").executes(ctx -> setAuto(ctx.getSource(), true)))
+                        .then(Commands.literal("off").executes(ctx -> setAuto(ctx.getSource(), false))))
+                .then(Commands.literal("reflex")
+                        .executes(ctx -> setReflex(ctx.getSource(), null))
+                        .then(Commands.argument("mode", StringArgumentType.word())
+                                .suggests((ctx, builder) -> SharedSuggestionProvider.suggest(List.of("auto", "always", "off"), builder))
+                                .executes(ctx -> setReflex(ctx.getSource(), StringArgumentType.getString(ctx, "mode")))))
                 .then(Commands.literal("project")
                         .executes(ctx -> listProjects(ctx.getSource()))
                         .then(Commands.argument("target", StringArgumentType.greedyString())
@@ -64,6 +76,52 @@ public final class AgyCommand {
             default -> Permissions.COMMANDS_GAMEMASTER;
         };
         return source.permissions().hasPermission(required);
+    }
+
+    private static int showAuto(CommandSourceStack source) {
+        ServerPlayer player = source.getPlayer();
+        AutoNotifier notifier = AgyTerminalMod.getNotifier();
+        if (player == null || notifier == null) {
+            source.sendFailure(Component.literal("This command must be run by a player in-game."));
+            return 0;
+        }
+        source.sendSuccess(() -> Component.literal("[Agy] 自动模式: " + (notifier.isEnabled(player.getUUID()) ? "开启" : "关闭")
+                + "。开启后，受伤、低血量、附近敌对生物、任务结束等事件会自动发送到你的 agy 终端。用法: /agy auto on|off").withStyle(ChatFormatting.GRAY), false);
+        return 1;
+    }
+
+    private static int setAuto(CommandSourceStack source, boolean on) {
+        ServerPlayer player = source.getPlayer();
+        AutoNotifier notifier = AgyTerminalMod.getNotifier();
+        if (player == null || notifier == null) {
+            source.sendFailure(Component.literal("This command must be run by a player in-game."));
+            return 0;
+        }
+        notifier.setEnabled(player.getUUID(), on);
+        source.sendSuccess(() -> Component.literal(on
+                ? "[Agy] 自动模式已开启：游戏事件会发送到你的 agy 终端（需要先用 /agy 打开会话）。在聊天中输入 @agy <内容> 也可以给它发消息。"
+                : "[Agy] 自动模式已关闭。").withStyle(ChatFormatting.GREEN), false);
+        return 1;
+    }
+
+    /** @param mode null only shows the settings */
+    private static int setReflex(CommandSourceStack source, String mode) {
+        ServerPlayer player = source.getPlayer();
+        if (player == null || !ClientLink.supports(player)) {
+            source.sendFailure(Component.literal("[Agy] 需要在客户端安装 agy-terminal 2.0 或更高版本。"));
+            return 0;
+        }
+        JsonObject args = new JsonObject();
+        if (mode != null) args.addProperty("mode", mode);
+        AgyTerminalMod.getClientLink().send(player, "reflex", args).whenComplete((reply, error) -> source.getServer().execute(() -> {
+            if (error != null || reply.error() != null) {
+                source.sendFailure(Component.literal("[Agy] " + (error != null ? "客户端没有响应。" : reply.error())));
+            } else {
+                source.sendSuccess(() -> Component.literal("[Agy] 本能反应: " + reply.json()
+                        + "\nauto = 仅在 AI 控制时, always = 手动游玩时也生效, off = 关闭").withStyle(ChatFormatting.GRAY), false);
+            }
+        }));
+        return 1;
     }
 
     private static int openTerminal(CommandSourceStack source, boolean restart) {
@@ -184,7 +242,7 @@ public final class AgyCommand {
         boolean mcpUp = mcp != null && mcp.isRunning();
         int active = mgr != null ? mgr.getActiveSessionCount() : 0;
 
-        source.sendSuccess(() -> Component.literal("=== Agy Terminal & MCP Status ===").withStyle(ChatFormatting.AQUA), false);
+        source.sendSuccess(() -> Component.literal("=== Agy Terminal " + AgyTerminalMod.version() + " & MCP Status ===").withStyle(ChatFormatting.AQUA), false);
         ServerPlayer player = source.getPlayer();
         if (player != null && mgr != null) {
             String proj = mgr.getCurrentProjectLabel(player);
@@ -196,7 +254,7 @@ public final class AgyCommand {
                 ? " (" + cfg.bridgeHost + ":" + cfg.bridgePort + ")"
                 : " (" + cfg.agyCommand + ")")).withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal("• Active PTY Sessions: " + active).withStyle(ChatFormatting.GRAY), false);
-        source.sendSuccess(() -> Component.literal("• MCP: " + (mcpUp ? "运行中 @ " + mcp.getEndpointUrl() + " (32 tools)" : "未启动"))
+        source.sendSuccess(() -> Component.literal("• MCP: " + (mcpUp ? "运行中 @ " + mcp.getEndpointUrl() + " (" + AgyTerminalMod.getToolCount() + " tools)" : "未启动"))
                 .withStyle(mcpUp ? ChatFormatting.GREEN : ChatFormatting.RED), false);
         if (mcpUp) {
             String addCmd = "agy mcp add --type http -H \"Authorization: Bearer " + cfg.mcpAuthToken + "\" minecraft " + mcp.getEndpointUrl();

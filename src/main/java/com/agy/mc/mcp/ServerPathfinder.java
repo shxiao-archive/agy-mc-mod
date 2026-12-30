@@ -3,6 +3,7 @@ package com.agy.mc.mcp;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
@@ -21,7 +22,7 @@ import java.util.Set;
 /**
  * Lightweight 3D A* pathfinder running on Minecraft's ServerLevel block grid.
  * Handles flat movement, diagonal corner-clearance checks, 1-block jump step-ups,
- * safe 1-3 block drop-downs, doors and fence gates, water swimming, and hazard avoidance (lava/fire/cactus).
+ * safe 1-3 block drop-downs, ladders, doors and fence gates, water swimming, and hazard avoidance (lava/fire/cactus).
  */
 public final class ServerPathfinder {
     private static final int MAX_EXPANSIONS = 6000;
@@ -39,6 +40,11 @@ public final class ServerPathfinder {
         /** Axis along which a door or closed fence gate here can be walked through, or null if there is none. */
         default Direction.Axis doorAxis(int x, int y, int z) {
             return null;
+        }
+
+        /** A ladder or vine that holds the player. */
+        default boolean isClimbable(int x, int y, int z) {
+            return false;
         }
     }
 
@@ -66,13 +72,32 @@ public final class ServerPathfinder {
     private ServerPathfinder() {}
 
     public static PathResult findPath(ServerLevel level, BlockPos start, BlockPos goal, double goalTolerance) {
-        WalkGrid grid = new WalkGrid() {
+        return findPath(grid(level), start, goal, goalTolerance);
+    }
+
+    /** The height closest to pos in its column where a player can stand, or its own height if there is none. */
+    public static int nearestStandableY(ServerLevel level, BlockPos pos, int range) {
+        WalkGrid grid = grid(level);
+        for (int offset = 0; offset <= range; offset++) {
+            for (int y : new int[]{pos.getY() + offset, pos.getY() - offset}) {
+                if (isStandable(grid, pos.getX(), y, pos.getZ())) return y;
+            }
+        }
+        return pos.getY();
+    }
+
+    public static boolean isStandable(ServerLevel level, BlockPos pos) {
+        return isStandable(grid(level), pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    private static WalkGrid grid(ServerLevel level) {
+        return new WalkGrid() {
             @Override
             public boolean isPassable(int x, int y, int z) {
                 BlockPos p = new BlockPos(x, y, z);
                 BlockState s = stateAt(level, p);
                 if (isBlockHazard(s)) return false;
-                if (s.isAir() || s.getFluidState().is(Fluids.WATER) || s.getFluidState().is(Fluids.FLOWING_WATER)) {
+                if (isLadder(s) || s.isAir() || s.getFluidState().is(Fluids.WATER) || s.getFluidState().is(Fluids.FLOWING_WATER)) {
                     return true;
                 }
                 return s.getCollisionShape(level, p).isEmpty();
@@ -100,6 +125,11 @@ public final class ServerPathfinder {
             }
 
             @Override
+            public boolean isClimbable(int x, int y, int z) {
+                return isLadder(stateAt(level, new BlockPos(x, y, z)));
+            }
+
+            @Override
             public Direction.Axis doorAxis(int x, int y, int z) {
                 BlockState s = stateAt(level, new BlockPos(x, y, z));
                 if (s.getBlock() instanceof DoorBlock door && (s.getValue(DoorBlock.OPEN) || door.type().canOpenByHand())) {
@@ -111,7 +141,11 @@ public final class ServerPathfinder {
                 return null;
             }
         };
-        return findPath(grid, start, goal, goalTolerance);
+    }
+
+    /** Scaffolding is climbed in its own way, which the walker does not know. */
+    private static boolean isLadder(BlockState s) {
+        return s.is(BlockTags.CLIMBABLE) && !s.is(Blocks.SCAFFOLDING);
     }
 
     /** Chunks that are not loaded count as walls, so a search never loads or generates terrain. */
@@ -222,7 +256,15 @@ public final class ServerPathfinder {
                 }
             }
 
-            // 2. Diagonal flat moves (strict corner clearance so player never snags on walls/trees)
+            // 2. Straight up or down a ladder
+            if (grid.isClimbable(cx, cy, cz) && grid.isClimbable(cx, cy + 1, cz) && grid.isPassable(cx, cy + 2, cz)) {
+                relax(open, bestG, closed, cur, new BlockPos(cx, cy + 1, cz), cur.g + 1.6, goal);
+            }
+            if (grid.isClimbable(cx, cy - 1, cz)) {
+                relax(open, bestG, closed, cur, new BlockPos(cx, cy - 1, cz), cur.g + 1.3, goal);
+            }
+
+            // 3. Diagonal flat moves (strict corner clearance so player never snags on walls/trees)
             for (int[] d : door == null ? DIAGONALS : new int[0][]) {
                 int nx = cx + d[0];
                 int nz = cz + d[1];
@@ -265,7 +307,7 @@ public final class ServerPathfinder {
         if (grid.isHazard(x, y - 1, z)) {
             return false;
         }
-        return grid.isSolidFloor(x, y - 1, z) || grid.isWater(x, y, z);
+        return grid.isSolidFloor(x, y - 1, z) || grid.isWater(x, y, z) || grid.isClimbable(x, y, z);
     }
 
     /** Standable, or a doorway crossed straight on. */

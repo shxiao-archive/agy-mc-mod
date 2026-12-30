@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -36,21 +37,7 @@ public class MinecraftMcpServer {
     public interface ToolHandler {
         JsonArray listTools();
         /** @param caller name of the player whose terminal sent the call, or null if unknown */
-        MinecraftMcpTools.ToolCallResult callTool(String name, JsonObject arguments, String caller);
-    }
-
-    public MinecraftMcpServer(AgyConfig config, MinecraftMcpTools tools) {
-        this(config, new ToolHandler() {
-            @Override
-            public JsonArray listTools() {
-                return tools.listTools();
-            }
-
-            @Override
-            public MinecraftMcpTools.ToolCallResult callTool(String name, JsonObject arguments, String caller) {
-                return tools.callTool(name, arguments, caller);
-            }
-        });
+        ToolCallResult callTool(String name, JsonObject arguments, String caller);
     }
 
     public MinecraftMcpServer(AgyConfig config, ToolHandler toolHandler) {
@@ -235,11 +222,12 @@ public class MinecraftMcpServer {
 
                 JsonObject serverInfo = new JsonObject();
                 serverInfo.addProperty("name", "minecraft-fabric-mcp");
-                serverInfo.addProperty("version", "1.0.0");
+                serverInfo.addProperty("version", AgyTerminalMod.version());
                 result.add("serverInfo", serverInfo);
                 result.addProperty("instructions",
-                        "Live Minecraft 26.2 Fabric server MCP. Use get_player_info before building near a player, "
-                                + "and prefer build_structure / fill_blocks for multi-block builds."
+                        "Live Minecraft 26.2 Fabric server MCP. Start with get_situational_state, and use one high-level tool instead of many small steps: "
+                                + "walk_to, collect_resource, craft_item, smelt_item, manage_container and engage_combat handle the details themselves. "
+                                + "capture_pov shows what the player sees. Prefer build_structure / fill_blocks for multi-block builds."
                                 + (caller == null ? "" : " This terminal belongs to player " + caller
                                 + "; tools act on that player when 'player' is omitted."));
 
@@ -261,13 +249,20 @@ public class MinecraftMcpServer {
                 if (toolName.isBlank()) {
                     yield new RpcOutcome(jsonRpcError(id, -32602, "Missing tool name"), null);
                 }
-                MinecraftMcpTools.ToolCallResult callRes = toolHandler.callTool(toolName, toolArgs, caller);
+                ToolCallResult callRes = toolHandler.callTool(toolName, toolArgs, caller);
                 JsonObject result = new JsonObject();
                 JsonArray content = new JsonArray();
                 JsonObject textItem = new JsonObject();
                 textItem.addProperty("type", "text");
                 textItem.addProperty("text", callRes.text());
                 content.add(textItem);
+                if (callRes.jpeg() != null) {
+                    JsonObject imageItem = new JsonObject();
+                    imageItem.addProperty("type", "image");
+                    imageItem.addProperty("data", Base64.getEncoder().encodeToString(callRes.jpeg()));
+                    imageItem.addProperty("mimeType", "image/jpeg");
+                    content.add(imageItem);
+                }
                 result.add("content", content);
                 result.addProperty("isError", callRes.isError());
                 yield new RpcOutcome(jsonRpcResult(id, result), null);

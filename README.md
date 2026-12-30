@@ -11,42 +11,43 @@
 - 后台保活：按 **`Shift + Esc`**（或点右上角 **`X`**）关闭终端界面时，`agy` 进程仍在后台运行，且游戏世界不会暂停，再次输入 `/agy` 秒切回原会话。
 - 按键转发：终端运行时按 **`Esc`** 会发给 `agy`（可用于退出 `/mcp`、`/model` 等面板），支持 `Ctrl+C`、`Ctrl+D`、`Ctrl+V`（粘贴）、`Tab`、方向键、`Shift+Enter`（换行）等。
 
-### 2. 内置 Minecraft MCP Server（32 个工具）
-启动服务器时自动在 `http://127.0.0.1:25580/mcp` 启动 Streamable HTTP MCP 服务（带随机 Bearer Token 鉴权）。`bridge` 模式下，桥接脚本会把自己登记为 `~/.gemini/config/mcp_config.json` 里的 `minecraft` 服务器，由它把请求转发给 Mod 并附上玩家名，所以工具不写 `player` 时默认操作打开终端的那位玩家。该文件无法解析时桥接脚本不会改动它，只在终端里提示。`agy` 启动后立即可用：
+### 2. 内置 Minecraft MCP Server（49 个工具）
+启动服务器时自动在 `http://127.0.0.1:25580/mcp` 启动 Streamable HTTP MCP 服务（带随机 Bearer Token 鉴权）。`bridge` 模式下，桥接脚本会把自己登记为 `~/.gemini/config/mcp_config.json` 里的 `minecraft` 服务器，由它把请求转发给 Mod 并附上玩家名，所以工具不写 `player` 时默认操作打开终端的那位玩家。该文件无法解析时桥接脚本不会改动它，只在终端里提示。1.0.12 的 32 个工具名全部保留。
+
+**先看高层工具**：一次调用完成整件事，自己走路、换工具、瞄准、重试。
 
 | 类别 | 工具名 | 说明 |
 | --- | --- | --- |
-| 人物移动与追踪 | `walk_to` | 平滑控制玩家走向目标坐标（支持疾跑/潜行/自动跳跃跨格/游泳，会开木门和栅栏门；单次最长 45 秒） |
-| | `move_player` | 直接模拟按下 W/A/S/D/跳跃/潜行/疾跑持续指定 tick |
-| | `follow_entity` | Mineflayer 风格自动追踪玩家或生物移动 |
-| | `stop_player_control` | 立即停止所有 AI 移动与持续动作并释放按键 |
-| | `look_at` | 控制玩家转头看向指定坐标或视角 `(yaw, pitch)` |
-| Carpet ActionPack & 生存互动 | `player_action` | 持续/周期动作引擎（`attack`/`use`/`jump`/`sneak`/`sprint` × `once`/`continuous`/`interval`/`stop`） |
-| | `eat_food` | 自动找背包最佳食物装备并持续右键吃完 |
-| | `swap_hands` | 切换主副手物品（等同按 `F`） |
-| | `select_hotbar_slot` | 切换快捷栏槽位（0-8）或按物品 ID 自动从背包装备到手上 |
-| | `move_inventory_item` | 在快捷栏/背包/副手/头胸腿脚装备栏间移动或穿戴物品 |
-| | `mine_block` | 挥手并挖掘指定坐标（或准星指向）的方块 |
-| | `use_item` | 右键使用手中物品或交互目标方块（开门/开箱/拉杆/吃东西/放方块） |
-| | `attack_entity` | 转向、挥手并攻击指定或附近生物 |
-| | `interact_entity` | 转向并右键交互实体（村民交易/喂食/剪羊毛/挤奶等） |
-| | `mount_entity` / `dismount` | 骑乘附近载具/坐骑（船/矿车/马等）或下坐骑 |
-| | `drop_item` | 丢弃手中单个或整组物品 |
-| 世界与雷达查询 | `find_blocks` | 方块雷达：按精确 ID 或关键词扫描周围方块并按距离排序 |
-| | `get_server_status` | TPS/MSPT、在线玩家、时间、天气、难度、维度 |
-| | `get_player_info` | 坐标、朝向、生命/饥饿、模式、背包、准星指向方块 |
-| | `get_block_at` | 读取指定坐标的精确方块状态 |
-| | `get_blocks_in_area` | 扫描 3D 区域方块统计与非空气坐标 |
-| | `get_nearby_entities` | 查询指定位置或玩家周围的生物/实体 |
-| 方块建造与编辑 | `set_block` | 放置单个方块（支持完整 blockstate，自动记录撤销栈） |
-| | `fill_blocks` | 区域填充（`replace`/`keep`/`hollow`/`outline`/`replace_filter`） |
-| | `build_structure` | 批量建造结构（单次最多 `maxBuildBlocks` 个方块，单步可撤销） |
-| | `undo_last_build` | 撤销该玩家自己上一次 `set_block`/`fill_blocks`/`build_structure`（含箱子内容） |
-| 指令与反馈 | `run_command` | 执行任意 MC 原版/Mod 指令并捕获输出（指令失败时返回错误） |
-| | `send_chat_message` | 发送彩色聊天消息给指定玩家或全体 |
-| | `send_title` | 发送屏幕 Title、Subtitle、ActionBar 提示 |
-| | `teleport_player` | 传送玩家（支持跨维度与视角） |
-| | `give_item` | 给予玩家物品 |
+| 感知 | `get_situational_state` | 一次返回位置、生命/饥饿/护甲、快捷栏与背包、准星目标、危险（岩浆/悬崖/缺氧等）、附近敌对生物和有用方块、AI 正在做什么 |
+| | `capture_pov` | 截取玩家的第一人称画面，以图片形式交给模型（默认最长边 768 像素，不含终端和其他界面） |
+| | `get_recent_events` / `watch_events` | 查看或等待最近事件（任务结束、受伤、低血量、敌对生物等）／开关自动推送 |
+| 生存 | `walk_to` | 自动绕路、爬梯子、开门、重新规划；有 Baritone 时用 Baritone（默认**不**破坏地形，`allowTerrainEdits=true` 才允许） |
+| | `collect_resource` | 按名字采集（`wood`、`raw_iron`、`#minecraft:logs`…），自动选工具并拾取。范围内的同类方块都会挖，包括建筑里的 |
+| | `craft_item` / `smelt_item` | 合成（自动走到工作台，缺什么会说明）／熔炼（放料、放燃料、等待、取出） |
+| | `manage_container` | 查看、存入、取出箱子/木桶/潜影盒/熔炉等 |
+| | `engage_combat` | 持续战斗到击杀：选武器、按冷却攻击、跳劈、走位、举盾、躲苦力怕、低血量撤退。玩家只有给出 `uuid` 才会成为目标 |
+| | `eat_food`、`configure_reflexes` | 吃东西；读取或调整客户端反射 |
+| Baritone | `baritone_goto` / `baritone_mine` / `baritone_explore` / `baritone_farm` | 远距离移动（可挖可搭）、挖矿、探索、收割。没装 Baritone 时前两个改用内置寻路，其余会说明缺少什么 |
+| | `baritone_command` / `baritone_status` / `baritone_cancel` | 执行任意 Baritone 命令、查看状态、停止 |
+| 底层动作 | `move_player`、`look_at`、`player_action`、`follow_entity`、`stop_player_control` | 按键、转头、持续动作（`attack`/`use`/`jump`/`sneak`/`sprint` × `once`/`continuous`/`interval`/`stop`）、跟随、停止一切 |
+| | `mine_block`、`use_item`、`attack_entity`、`interact_entity`、`mount_entity`、`dismount` | 单次挖掘、右键、攻击、交互、骑乘 |
+| | `select_hotbar_slot`、`move_inventory_item`、`swap_hands`、`drop_item` | 物品栏操作 |
+| 查询 | `get_server_status`、`get_player_info`、`find_blocks`、`get_block_at`、`get_blocks_in_area`、`get_nearby_entities` | 服务器、玩家、方块、实体 |
+| 建造 | `set_block`、`fill_blocks`、`build_structure`、`undo_last_build` | 放置、填充、批量建造、撤销自己上一次修改（含箱子内容） |
+| 指令与反馈 | `run_command`、`send_chat_message`、`send_title`、`teleport_player`、`give_item` | 指令、消息、传送、给予 |
+
+工具最多等 45 秒。更久的 Baritone 任务在后台继续，结束时出现在 `get_recent_events` 里；`stop_player_control` 随时停止一切。
+
+### 3. 客户端反射（每秒 20 次，不经过模型）
+自动进食、自动换最佳工具、逃离岩浆/着火/溺水、被近身时还手并远离即将爆炸的苦力怕。默认 `auto`：**只在 AI 控制玩家时生效**，自己玩时不会插手。用 `/agy reflex` 切换；离开服务器后恢复默认。创造模式下不生效。
+
+### 4. 自动模式（默认关闭）
+`/agy auto on` 后，受伤、低血量、敌对生物、任务结束，以及你在聊天里写的 `@agy …` 会输入到你自己的 `agy` 终端，让它自行反应。你正在打字时会等待（没按回车的半句话会等 60 秒），两次之间至少隔 10 秒，离开服务器后自动关闭。其他玩家的聊天只进入 `get_recent_events`，**永远不会**自动输入终端。开启后 `agy` 会自己消耗模型额度。
+
+### 5. 可选：Baritone
+把 [Baritone](https://github.com/cabaletta/baritone/releases) 的 `baritone-api-fabric-1.19.0.jar`（必须是 `api-fabric` 版本，LGPL-3.0）放进**客户端**的 `mods/` 即可，服务端不需要。没有它时一切照常，用内置寻路。
+
+Baritone 默认会把 `stop`、`help`、`goto …` 这类聊天内容当成命令而不发送。只想用 `#` 前缀的话，进游戏后输入一次 `#set chatControl false`（会保存）。
 
 ---
 
@@ -56,6 +57,8 @@
 - `/agy project <预设名 | 个人子项目名 | 允许的路径 | default>`：切换运行项目并立即在新目录启动 `agy`
 - `/agy restart`：重启当前玩家的 `agy` 会话
 - `/agy stop`：停止后台 `agy` 会话
+- `/agy auto [on|off]`：自动模式，默认关闭
+- `/agy reflex [auto|always|off]`：客户端反射，默认 `auto`
 - `/agy status`：查看当前项目、后端模式、活跃终端数、MCP 运行状态及注册命令
 
 ---
@@ -98,6 +101,29 @@
 
 ### 4. 测试
 ```bash
-./gradlew test
+./gradlew build                              # 含单元测试
+./gradlew runClientGameTest                  # 用真实客户端 + 真实服务器跑一遍各类工具（会打开游戏窗口）
+./gradlew runClientGameTest -PwithBaritone   # 同上，装上 Baritone
 sudo systemd-run --uid=$USER -p Delegate=yes --pipe --wait python3 $PWD/scripts/test_agy_mc_bridge.py
 ```
+`-PonlyTests=<正则>` 只跑名字匹配的部分。
+
+---
+
+## 代码结构
+```
+src/main/java/com/agy/mc/
+  mcp/          MCP 服务器、工具注册表、A* 寻路
+  mcp/tools/    工具：Vision、Navigation、Survival、Crafting、Inventory、Combat、Baritone、World、Command
+  agent/        向客户端发请求（ClientLink）、事件（EventFeed、GameEvents）、自动模式（AutoNotifier）
+  protocol/     2.0 新增的请求/应答/图片数据包；1.0.12 的数据包仍在 network/
+  game/         服务端和客户端共用：选工具/武器/食物、资源名
+  session/      agy 终端会话
+src/client/java/com/agy/mc/client/
+  control/      按键、转头、寻路行走、挖掘、持续动作
+  reflex/       反射与战斗
+  baritone/     可选的 Baritone 适配；没装时不会加载
+  vision/       第一人称截图
+src/gametest/   游戏内测试
+```
+服务端和客户端要装同一个版本。1.0.12 的客户端仍能连接并使用终端和原有动作，新功能会提示需要 2.0.0。

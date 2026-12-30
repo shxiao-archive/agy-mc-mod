@@ -1,0 +1,130 @@
+package com.agy.mc.agent;
+
+import com.agy.mc.AgyTerminalMod;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Enemy;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
+/** Watches the game and writes what matters to a player into the event feed. */
+public final class GameEvents {
+    private static final int HOSTILE_RANGE = 12;
+    private static final int HOSTILE_REPEAT_TICKS = 20 * 20;
+    private static final float LOW_HEALTH = 6.0f;
+
+    private static final class Watch {
+        float damage;
+        String damageCause = "";
+        boolean lowHealth;
+        int nextHostileTick;
+    }
+
+    private static final Map<UUID, Watch> WATCHES = new HashMap<>();
+
+    private GameEvents() {}
+
+    /** The feed exists only while a server runs, so the listeners look it up each time. */
+    public static void register() {
+        ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamage, taken, blocked) -> {
+            if (entity instanceof ServerPlayer player && taken > 0 && isWatched(player)) {
+                Watch watch = watch(player);
+                watch.damage += taken;
+                watch.damageCause = cause(source);
+            }
+        });
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
+            if (entity instanceof ServerPlayer player && isWatched(player)) {
+                add(player, "died", "Killed by " + cause(source) + " at " + player.blockPosition().toShortString(), true);
+                WATCHES.remove(player.getUUID());
+            }
+        });
+        ServerMessageEvents.CHAT_MESSAGE.register((message, sender, type) -> onChat(sender, message.signedContent()));
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (server.getTickCount() % 20 == 0) {
+                for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                    if (player.isAlive() && isWatched(player)) checkPlayer(server, player);
+                }
+            }
+        });
+    }
+
+    public static void forget(UUID player) {
+        WATCHES.remove(player);
+    }
+
+    /** Skips players who cannot use agy, such as Carpet bots and vanilla clients. */
+    private static boolean isWatched(ServerPlayer player) {
+        return AgyTerminalMod.getEvents() != null && ClientLink.supports(player);
+    }
+
+    private static Watch watch(ServerPlayer player) {
+        return WATCHES.computeIfAbsent(player.getUUID(), k -> new Watch());
+    }
+
+    private static void add(ServerPlayer player, String type, String text, boolean push) {
+        AgyTerminalMod.getEvents().add(player.getUUID(), type, text, push);
+    }
+
+    private static void checkPlayer(MinecraftServer server, ServerPlayer player) {
+        Watch watch = watch(player);
+        String health = String.format(Locale.ROOT, "%.1f/%.0f", player.getHealth(), player.getMaxHealth());
+        if (watch.damage > 0) {
+            add(player, "damaged", String.format(Locale.ROOT, "Took %.1f damage from %s, health %s", watch.damage, watch.damageCause, health), true);
+            watch.damage = 0;
+        }
+        if (player.getHealth() <= LOW_HEALTH && !watch.lowHealth) {
+            watch.lowHealth = true;
+            add(player, "low_health", "Health is " + health + ", food " + player.getFoodData().getFoodLevel() + "/20", true);
+        } else if (player.getHealth() > LOW_HEALTH + 4) {
+            watch.lowHealth = false;
+        }
+        if (server.getTickCount() >= watch.nextHostileTick) {
+            List<Mob> hunters = player.level().getEntitiesOfClass(Mob.class, player.getBoundingBox().inflate(HOSTILE_RANGE),
+                    mob -> mob instanceof Enemy && mob.isAlive() && mob.getTarget() == player);
+            if (!hunters.isEmpty()) {
+                watch.nextHostileTick = server.getTickCount() + HOSTILE_REPEAT_TICKS;
+                Mob nearest = hunters.stream().min((a, b) -> Double.compare(a.distanceToSqr(player), b.distanceToSqr(player))).get();
+                add(player, "hostile_nearby", hunters.size() + " hostile mob(s) hunting you, nearest " + typeOf(nearest) + " at "
+                        + Math.round(nearest.distanceTo(player)) + " blocks", true);
+            }
+        }
+    }
+
+    /** Players reach the agent with "@agy ..."; only the owner's words may be typed into their terminal. */
+    private static void onChat(ServerPlayer sender, String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        boolean forAgent = lower.contains("@agy");
+        if (forAgent && isWatched(sender)) {
+            add(sender, "owner_message", text.replaceFirst("(?i)@agy[,:]?\\s*", ""), true);
+        }
+        for (ServerPlayer player : sender.level().getServer().getPlayerList().getPlayers()) {
+            String name = player.getName().getString();
+            if (player != sender && isWatched(player) && (forAgent || lower.contains(name.toLowerCase(Locale.ROOT)))) {
+                add(player, "chat_mention", sender.getName().getString() + " (another player, not your user) said: " + text, false);
+            }
+        }
+    }
+
+    /** Type ids only: a name tag is text that another player chose. */
+    private static String cause(DamageSource source) {
+        Entity attacker = source.getEntity();
+        return attacker instanceof ServerPlayer player ? "player " + player.getName().getString()
+                : attacker != null ? typeOf(attacker) : source.getMsgId();
+    }
+
+    private static String typeOf(Entity entity) {
+        return BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+    }
+}

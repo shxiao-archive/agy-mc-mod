@@ -3,7 +3,7 @@
   "id": "agyterminal",
   "version": "${version}",
   "name": "Agy Terminal & MCP",
-  "description": "In-game interactive Antigravity (agy) CLI terminal GUI and embedded Minecraft MCP server.",
+  "description": "In-game interactive Antigravity (agy) CLI terminal, and an MCP server that lets the agent see, move, fight, gather, craft and build.",
   "authors": [
     "shxiao"
   ],
@@ -17,10 +17,19 @@
       "com.agy.mc.client.AgyTerminalClient"
     ]
   },
+  "mixins": [
+    {
+      "config": "agyterminal.client.mixins.json",
+      "environment": "client"
+    }
+  ],
   "depends": {
     "fabricloader": ">=0.20.1",
     "minecraft": "~26.2",
     "java": ">=25",
     "fabric-api": "*"
+  },
+  "suggests": {
+    "baritone": ">=1.19.0"
   }
 }

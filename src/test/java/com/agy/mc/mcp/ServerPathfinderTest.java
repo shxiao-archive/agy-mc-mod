@@ -142,4 +142,40 @@ class ServerPathfinderTest {
         assertFalse(res.reachedGoal());
         assertTrue(res.waypoints().stream().allMatch(p -> p.getX() < 3));
     }
+
+    @Test
+    void climbsALadderToAHighLedge() {
+        // Ground at y=0, a cliff from x=3 on with its top at y=5, and a ladder in front of it at (2, 1..5, 0)
+        ServerPathfinder.WalkGrid grid = new ServerPathfinder.WalkGrid() {
+            @Override
+            public boolean isPassable(int x, int y, int z) {
+                return y > (x >= 3 ? 5 : 0);
+            }
+
+            @Override
+            public boolean isSolidFloor(int x, int y, int z) {
+                return y == (x >= 3 ? 5 : 0);
+            }
+
+            @Override
+            public boolean isWater(int x, int y, int z) {
+                return false;
+            }
+
+            @Override
+            public boolean isHazard(int x, int y, int z) {
+                return false;
+            }
+
+            @Override
+            public boolean isClimbable(int x, int y, int z) {
+                return x == 2 && z == 0 && y >= 1 && y <= 5;
+            }
+        };
+
+        ServerPathfinder.PathResult up = ServerPathfinder.findPath(grid, new BlockPos(0, 1, 0), new BlockPos(5, 6, 0), 0.5);
+        assertTrue(up.reachedGoal(), "up: " + up.waypoints());
+        ServerPathfinder.PathResult down = ServerPathfinder.findPath(grid, new BlockPos(5, 6, 0), new BlockPos(0, 1, 0), 0.5);
+        assertTrue(down.reachedGoal(), "down: " + down.waypoints());
+    }
 }

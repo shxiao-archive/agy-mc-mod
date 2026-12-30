@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "agyterminal-test",
+  "version": "1.0.0",
+  "name": "Agy Terminal game tests",
+  "environment": "*",
+  "entrypoints": {
+    "fabric-client-gametest": [
+      "com.agy.mc.test.AgyClientGameTest"
+    ]
+  },
+  "depends": {
+    "agyterminal": "*"
+  }
+}
