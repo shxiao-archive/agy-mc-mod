@@ -1,5 +1,7 @@
 package com.agy.mc.mcp;
 
+import com.agy.mc.agent.RunningCalls;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
@@ -13,7 +15,15 @@ public final class ServerThread {
     /** Player whose terminal sent the current call, or null. */
     static final ScopedValue<String> CALLER = ScopedValue.newInstance();
 
+    /** The tool call that this thread works on. Not set on the server thread, nor for work that outlasts the call. */
+    static final ScopedValue<RunningCalls.Call> CALL = ScopedValue.newInstance();
+
     private ServerThread() {}
+
+    /** Null outside a tool call. */
+    public static RunningCalls.Call call() {
+        return CALL.isBound() ? CALL.get() : null;
+    }
 
     public static String caller() {
         return CALLER.isBound() ? CALLER.get() : null;

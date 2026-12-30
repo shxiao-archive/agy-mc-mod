@@ -68,10 +68,11 @@ public final class AutoNotifier {
             List<EventFeed.Event> news = feed.since(player, state.seenSeq);
             if (news.isEmpty()) return;
             state.seenSeq = news.getLast().seq();
-            String line = news.stream().filter(EventFeed.Event::push).map(e -> e.type() + ": " + e.text())
+            String line = news.stream().filter(e -> e.push() && !feed.isAlertRead(player, e)).map(e -> e.type() + ": " + e.text())
                     .distinct().limit(8).collect(Collectors.joining("; "));
             if (!line.isEmpty()) {
                 state.lastPush = now;
+                feed.markAlertsRead(player, state.seenSeq); // or the next tool answer would repeat them
                 terminal.submit(player, "[Minecraft event] " + line);
             }
         });

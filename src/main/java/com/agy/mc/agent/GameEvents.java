@@ -1,6 +1,7 @@
 package com.agy.mc.agent;
 
 import com.agy.mc.AgyTerminalMod;
+import com.google.gson.JsonObject;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
@@ -9,6 +10,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Enemy;
 
@@ -22,13 +24,16 @@ import java.util.UUID;
 public final class GameEvents {
     private static final int HOSTILE_RANGE = 12;
     private static final int HOSTILE_REPEAT_TICKS = 20 * 20;
-    private static final float LOW_HEALTH = 6.0f;
+    private static final float LOW_HEALTH = 8.0f;
+    /** Once the agent knows about an attack, it may need this long for a tool that deals with it, such as walking away. */
+    private static final int ATTACK_REPEAT_TICKS = 20 * 15;
 
     private static final class Watch {
         float damage;
         String damageCause = "";
         boolean lowHealth;
         int nextHostileTick;
+        int nextAttackInterrupt;
     }
 
     private static final Map<UUID, Watch> WATCHES = new HashMap<>();
@@ -42,11 +47,18 @@ public final class GameEvents {
                 Watch watch = watch(player);
                 watch.damage += taken;
                 watch.damageCause = cause(source);
+                if (player.getHealth() <= LOW_HEALTH && !watch.lowHealth) {
+                    interrupt(player, "low_health", source);
+                } else if (source.getEntity() instanceof LivingEntity attacker && attacker != player
+                        && player.level().getServer().getTickCount() >= watch.nextAttackInterrupt) {
+                    interrupt(player, "under_attack", source);
+                }
             }
         });
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (entity instanceof ServerPlayer player && isWatched(player)) {
                 add(player, "died", "Killed by " + cause(source) + " at " + player.blockPosition().toShortString(), true);
+                interrupt(player, "died", source);
                 WATCHES.remove(player.getUUID());
             }
         });
@@ -54,10 +66,37 @@ public final class GameEvents {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (server.getTickCount() % 20 == 0) {
                 for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                    if (player.isAlive() && isWatched(player)) checkPlayer(server, player);
+                    update(player);
                 }
             }
         });
+    }
+
+    /** Writes down now what would otherwise wait for the next look, once a second. */
+    public static void update(ServerPlayer player) {
+        if (player.isAlive() && isWatched(player)) checkPlayer(player.level().getServer(), player);
+    }
+
+    /** Ends the long tools that keep the agent from noticing what happens to the player. */
+    private static void interrupt(ServerPlayer player, String reason, DamageSource source) {
+        JsonObject emergency = new JsonObject();
+        emergency.addProperty("interrupted", reason);
+        if (source.getEntity() != null && source.getEntity() != player) {
+            Entity mob = source.getEntity();
+            JsonObject attacker = new JsonObject();
+            attacker.addProperty("type", typeOf(mob));
+            if (mob instanceof ServerPlayer other) attacker.addProperty("name", other.getName().getString());
+            attacker.addProperty("distance", Math.round(mob.distanceTo(player) * 10) / 10.0);
+            attacker.addProperty("x", mob.getBlockX());
+            attacker.addProperty("y", mob.getBlockY());
+            attacker.addProperty("z", mob.getBlockZ());
+            emergency.add("attacker", attacker);
+        } else {
+            emergency.addProperty("cause", source.getMsgId());
+        }
+        if (AgyTerminalMod.getCalls().interrupt(player.getUUID(), emergency)) {
+            watch(player).nextAttackInterrupt = player.level().getServer().getTickCount() + ATTACK_REPEAT_TICKS;
+        }
     }
 
     public static void forget(UUID player) {

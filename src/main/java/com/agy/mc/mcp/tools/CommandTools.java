@@ -1,9 +1,11 @@
 package com.agy.mc.mcp.tools;
 
+import com.agy.mc.mcp.DirectMessages;
 import com.agy.mc.mcp.McpTool;
 import com.agy.mc.mcp.ToolCallResult;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.Component;
@@ -17,8 +19,11 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionSet;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class CommandTools extends ToolSet {
@@ -31,12 +36,14 @@ public final class CommandTools extends ToolSet {
         List<McpTool> tools = new ArrayList<>();
         tools.add(new McpTool(
                 "run_command",
-                "Execute any Minecraft server command (e.g. 'time set day', 'weather clear', 'summon minecraft:pig ~ ~ ~') and return its output. Reports an error when the command fails.",
+                "Execute any Minecraft server command (e.g. 'time set day', 'weather clear', 'summon minecraft:pig ~ ~ ~') and return its output. Reports an error when the command fails. "
+                        + "WorldEdit is the way to build more than a few blocks: '//pos1 x,y,z', '//pos2 x,y,z', then for example '//set stone', '//walls oak_planks', '//replace dirt grass_block', "
+                        + "'//copy', '//paste', '//cyl', '//sphere'. '//undo' takes the last one back, including chest contents. Its limit per edit protects the world.",
                 schema(Map.of(
                         "command", prop("string", "Minecraft command (with or without leading '/')"),
-                        "asPlayer", prop("string", "Online player to run the command as, at their position. Omit to run it as the server console.")
+                        "asPlayer", prop("string", "Online player to run the command as, at their position. Omit to run it as the server console, or for WorldEdit commands (//...) as the player who owns this terminal.")
                 ), List.of("command")),
-                args -> runOnServer(() -> toolRunCommand(args))
+                args -> runCommand(reqString(args, "command"), optString(args, "asPlayer"))
         ));
         tools.add(new McpTool(
                 "send_chat_message",
@@ -70,28 +77,56 @@ public final class CommandTools extends ToolSet {
                         "item", prop("string", "Item ID (e.g. minecraft:diamond_pickaxe or minecraft:oak_planks)"),
                         "count", prop("integer", "Item count (default 1)")
                 ), List.of("item")),
-                args -> runOnServer(() -> toolGiveItem(args))
+                this::toolGiveItem
         ));
         return tools;
     }
 
-    private ToolCallResult toolRunCommand(JsonObject args) {
+    /** Some WorldEdit commands work on another thread, so their answer comes later. */
+    private static final int LATE_ANSWER_MILLIS = 500;
+
+    private ToolCallResult runCommand(String command, String asPlayer) {
         if (!config.allowRunCommand) {
             return ToolCallResult.error("run_command is disabled in config/agy-terminal.json.");
         }
-        String raw = reqString(args, "command").trim();
-        if (raw.startsWith("/")) {
-            raw = raw.substring(1);
-        }
-        if (raw.isEmpty()) {
+        String line = command.trim().replaceFirst("^/", "");
+        if (line.isEmpty()) {
             return ToolCallResult.error("Command cannot be empty.");
         }
+        boolean worldEdit = line.startsWith("/");
+        boolean byPlayer = worldEdit || asPlayer != null && !asPlayer.isBlank();
+        UUID player = !byPlayer ? null : runOnServer(() -> {
+            ServerPlayer p = resolvePlayer(asPlayer);
+            if (p == null) {
+                throw new IllegalArgumentException("Player is not online, so nothing was run: " + (asPlayer == null ? "pass asPlayer" : asPlayer));
+            }
+            return p.getUUID();
+        });
 
-        List<String> outputLines = new ArrayList<>();
+        List<String> output = Collections.synchronizedList(new ArrayList<>());
+        AtomicBoolean refused = new AtomicBoolean(); // WorldEdit reports success to the game even when it did nothing
+        boolean succeeded;
+        try (var direct = DirectMessages.listen(player, message -> {
+            output.add(message.getString());
+            if (worldEdit && isRed(message)) refused.set(true);
+        })) {
+            succeeded = runOnServer(() -> perform(line, player, output));
+            if (byPlayer && succeeded && output.isEmpty()) sleep(LATE_ANSWER_MILLIS);
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("success", succeeded && !refused.get());
+        out.addProperty("command", "/" + line);
+        JsonArray lines = new JsonArray();
+        List.copyOf(output).forEach(lines::add);
+        out.add("output", lines);
+        return succeeded && !refused.get() ? ToolCallResult.json(out) : ToolCallResult.errorJson(out);
+    }
+
+    private boolean perform(String line, UUID player, List<String> output) {
         CommandSource capture = new CommandSource() {
             @Override
             public void sendSystemMessage(Component component) {
-                outputLines.add(component.getString());
+                output.add(component.getString());
             }
 
             @Override
@@ -109,31 +144,23 @@ public final class CommandTools extends ToolSet {
                 return false;
             }
         };
-
         CommandSourceStack base = server.createCommandSourceStack();
-        String asPlayer = optString(args, "asPlayer");
-        if (asPlayer != null && !asPlayer.isBlank()) {
-            ServerPlayer p = resolvePlayer(asPlayer);
-            if (p == null) {
-                return ToolCallResult.error("Player is not online, so nothing was run: " + asPlayer);
-            }
+        if (player != null) {
+            ServerPlayer p = server.getPlayerList().getPlayer(player);
+            if (p == null) throw new IllegalArgumentException("The player left, so nothing was run.");
             base = p.createCommandSourceStack().withPermission(PermissionSet.ALL_PERMISSIONS);
         }
         AtomicBoolean succeeded = new AtomicBoolean(); // stays false for unknown commands and when no target matched
-        CommandSourceStack source = base.withSource(capture).withCallback((success, result) -> {
+        server.getCommands().performPrefixedCommand(base.withSource(capture).withCallback((success, result) -> {
             if (success) succeeded.set(true);
-        });
-        server.getCommands().performPrefixedCommand(source, "/" + raw);
+        }), "/" + line);
+        return succeeded.get();
+    }
 
-        JsonObject out = new JsonObject();
-        out.addProperty("success", succeeded.get());
-        out.addProperty("command", "/" + raw);
-        JsonArray lines = new JsonArray();
-        for (String line : outputLines) {
-            lines.add(line);
-        }
-        out.add("output", lines);
-        return succeeded.get() ? ToolCallResult.json(out) : ToolCallResult.errorJson(out);
+    /** Whether the text starts in red, as error messages do. */
+    static boolean isRed(Component message) {
+        return message.visit((style, text) -> text.isBlank() ? Optional.empty() : Optional.of(TextColor.fromLegacyFormat(ChatFormatting.RED).equals(style.getColor())),
+                Style.EMPTY).orElse(false);
     }
 
     private ToolCallResult toolSendChatMessage(JsonObject args) {
@@ -203,12 +230,8 @@ public final class CommandTools extends ToolSet {
     }
 
     private ToolCallResult toolGiveItem(JsonObject args) {
-        ServerPlayer player = requirePlayer(optString(args, "player"));
         String item = reqString(args, "item").trim();
-        int count = Math.max(1, optInt(args, "count", 1));
-        JsonObject cmdArgs = new JsonObject();
-        cmdArgs.addProperty("command", "give " + player.getName().getString() + " " + item + " " + count);
-        return toolRunCommand(cmdArgs);
+        return runCommand("give " + playerName(args) + " " + item + " " + Math.max(1, optInt(args, "count", 1)), null);
     }
 
     private static Style parseStyleColor(String colorName) {

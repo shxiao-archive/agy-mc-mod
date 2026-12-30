@@ -15,18 +15,18 @@ repositories {
     exclusiveContent {
         forRepository {
             ivy {
-                name = "Baritone releases"
-                url = "https://github.com/cabaletta/baritone/releases/download"
-                patternLayout { artifact "v[revision]/[module]-[revision].[ext]" }
+                name = "UnionClef releases"
+                url = "https://github.com/smallduuude/unionclef-26.3-native/releases/download"
+                patternLayout { artifact "v1.0.1-26.2/[module]-[revision].[ext]" }
                 metadataSources { artifact() }
             }
         }
-        filter { includeGroup "cabaletta" }
+        filter { includeGroup "smallduuude" }
     }
 }
 
 configurations {
-    baritone
+    unionclef
 }
 
 loom {
@@ -40,7 +40,7 @@ loom {
     }
 }
 
-// In-game tests with a real client: ./gradlew runClientGameTest [-PwithBaritone] [-PonlyTests=regex]
+// In-game tests with a real client: ./gradlew runClientGameTest [-PwithUnionClef] [-PonlyTests=regex]
 fabricApi {
     configureTests {
         createSourceSet = true
@@ -51,14 +51,27 @@ fabricApi {
     }
 }
 
+// The mods inside UnionClef that our code talks to as well
+tasks.register("unpackUnionClef", Sync) {
+    from(zipTree(configurations.unionclef.elements.map { it.first() })) {
+        include "META-INF/jars/baritone-*.jar", "META-INF/jars/tungsten-*.jar", "META-INF/jars/py4j-*.jar"
+        eachFile { path = name }
+        includeEmptyDirs = false
+    }
+    into layout.buildDirectory.dir("unionclef")
+}
+
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 
-    // Optional at runtime and not part of the jar: only BaritoneMotor uses it. As a file, because Loom would look for metadata it lacks.
-    baritone "cabaletta:baritone-api-fabric:${project.baritone_version}"
-    clientCompileOnly files(configurations.baritone)
+    // Optional at runtime and not part of the jar (it is GPL): only client/unionclef uses it. As files, because Loom would remap a mod.
+    unionclef "smallduuude:unionclef:${project.unionclef_version}"
+    clientCompileOnly files(configurations.unionclef)
+    clientCompileOnly fileTree(layout.buildDirectory.dir("unionclef")) { builtBy "unpackUnionClef" }
+
+    gametestCompileOnly files(configurations.unionclef)
 
     testImplementation sourceSets.client.output
     testRuntimeOnly files(sourceSets.client.compileClasspath)
@@ -67,7 +80,8 @@ dependencies {
 }
 
 loom.runs.named("clientGameTest") {
-    if (project.hasProperty("withBaritone")) property "fabric.addMods", configurations.baritone.singleFile.absolutePath
+    if (project.hasProperty("withUnionClef")) property "fabric.addMods", configurations.unionclef.singleFile.absolutePath
+    property "fabric.debug.disableModShuffle", "true" // UnionClef only starts with the usual order of mods
     if (project.hasProperty("onlyTests")) property "agy.test.only", project.property("onlyTests")
 }
 

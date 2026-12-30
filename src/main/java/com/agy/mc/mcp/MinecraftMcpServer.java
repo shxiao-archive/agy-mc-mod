@@ -226,8 +226,10 @@ public class MinecraftMcpServer {
                 result.add("serverInfo", serverInfo);
                 result.addProperty("instructions",
                         "Live Minecraft 26.2 Fabric server MCP. Start with get_situational_state, and use one high-level tool instead of many small steps: "
-                                + "walk_to, collect_resource, craft_item, smelt_item, manage_container and engage_combat handle the details themselves. "
-                                + "capture_pov shows what the player sees. Prefer build_structure / fill_blocks for multi-block builds."
+                                + "unionclef_command gathers, crafts, smelts, fights and travels by itself, walk_to and manage_container handle the details too. "
+                                + "The player defends themselves and eats while you work. "
+                                + "If a result has urgentAlerts or interrupted, the player is in danger: deal with that first. "
+                                + "capture_pov shows what the player sees. Build with WorldEdit through run_command ('//pos1 x,y,z', '//pos2 x,y,z', '//set stone', '//undo')."
                                 + (caller == null ? "" : " This terminal belongs to player " + caller
                                 + "; tools act on that player when 'player' is omitted."));
 

@@ -3,7 +3,7 @@
   "id": "agyterminal",
   "version": "${version}",
   "name": "Agy Terminal & MCP",
-  "description": "In-game interactive Antigravity (agy) CLI terminal, and an MCP server that lets the agent see, move, fight, gather, craft and build.",
+  "description": "In-game interactive Antigravity (agy) CLI terminal, and an MCP server that lets the agent see the game and act in it, with UnionClef in the client and WorldEdit on the server.",
   "authors": [
     "shxiao"
   ],
@@ -18,8 +18,13 @@
     ]
   },
   "mixins": [
+    "agyterminal.mixins.json",
     {
       "config": "agyterminal.client.mixins.json",
+      "environment": "client"
+    },
+    {
+      "config": "agyterminal.unionclef.mixins.json",
       "environment": "client"
     }
   ],
@@ -30,6 +35,8 @@
     "fabric-api": "*"
   },
   "suggests": {
-    "baritone": ">=1.19.0"
+    "altoclef": ">=1.0.1",
+    "worldedit": "*",
+    "carpet": "*"
   }
 }

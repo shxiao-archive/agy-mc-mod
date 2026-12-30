@@ -3,6 +3,7 @@ package com.agy.mc.client;
 import com.agy.mc.network.TerminalPayloads;
 import com.agy.mc.terminal.TerminalBuffer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.IMEPreeditOverlay;
 import net.minecraft.client.gui.screens.Screen;
@@ -123,8 +124,25 @@ public class AgyTerminalScreen extends Screen {
         enableTextInput();
     }
 
+    /** Another screen took the terminal's place, such as a crafting table that UnionClef opened. */
+    private static boolean replaced;
+
+    /** Brings the terminal back once that other screen is gone. */
+    static void restore(Minecraft client) {
+        if (replaced && client.gui.screen() == null && client.player != null && AgyTerminalClient.isSessionRunning()) {
+            client.gui.setScreen(new AgyTerminalScreen(AgyTerminalClient.getBuffer()));
+        }
+    }
+
+    @Override
+    public void onClose() {
+        super.onClose();
+        replaced = false; // the player closed it
+    }
+
     @Override
     public void removed() {
+        replaced = true;
         persistGeometry();
         disableTextInput();
         super.removed();

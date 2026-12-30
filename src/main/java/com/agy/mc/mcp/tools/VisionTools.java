@@ -23,13 +23,11 @@ import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
-import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -98,13 +96,14 @@ public final class VisionTools extends ToolSet {
     private static final int VIEW_RANGE = 24;
 
     private ToolCallResult toolSituationalState(JsonObject args) {
-        var pending = askClient(optString(args, "player"), "status", new JsonObject());
-        JsonObject out = runOnServer(() -> describeSituation(requirePlayer(optString(args, "player"))));
+        String player = playerName(args);
+        var pending = runOnServer(() -> ClientLink.supports(requirePlayer(player))) ? askClient(player, "status", new JsonObject()) : null;
+        JsonObject out = runOnServer(() -> describeSituation(requirePlayer(player)));
         ClientLink.Reply reply = pending == null ? null : await(pending, 3);
         if (reply != null && reply.error() == null) {
             out.add("client", reply.json());
         } else {
-            out.addProperty("client", pending == null ? "no agy-terminal 2.0+, so no reflexes, combat or screenshots" : "not answering");
+            out.addProperty("client", pending == null ? "no agy-terminal 3.0 or newer, so no movement, fighting or pictures" : "not answering");
         }
         return ToolCallResult.json(out);
     }
@@ -182,7 +181,7 @@ public final class VisionTools extends ToolSet {
         if (player.isOnFire()) dangers.add("on fire");
         if (player.isInLava()) dangers.add("in lava");
         if (player.getAirSupply() < player.getMaxAirSupply()) dangers.add("running out of air: " + 100 * Math.max(0, player.getAirSupply()) / player.getMaxAirSupply() + "% left");
-        if (player.getHealth() <= 6) dangers.add("low health");
+        if (player.getHealth() <= 8) dangers.add("low health");
         if (player.getFoodData().getFoodLevel() <= 6) dangers.add("too hungry to sprint");
         BlockPos lava = findNearestBlock(player, 5, pos -> level.getFluidState(pos).is(FluidTags.LAVA));
         if (lava != null) dangers.add("lava at " + lava.toShortString());
@@ -216,7 +215,6 @@ public final class VisionTools extends ToolSet {
         JsonObject request = new JsonObject();
         request.addProperty("maxWidth", Math.max(128, Math.min(1280, optInt(args, "maxWidth", 768))));
         var pending = askClient(optString(args, "player"), "capture", request);
-        if (pending == null) return ToolCallResult.error("Player client needs agy-terminal v2.0.0+ for capture_pov.");
         ClientLink.Reply reply = await(pending, 15);
         if (reply == null) return ToolCallResult.error("The player's client sent no picture within 15 seconds. The game window may be minimized.");
         if (reply.error() != null) return ToolCallResult.error(reply.error());
@@ -289,9 +287,7 @@ public final class VisionTools extends ToolSet {
     }
 
     private static JsonObject lookingAt(ServerPlayer player) {
-        Vec3 eye = player.getEyePosition();
-        BlockHitResult hit = player.level().clip(new ClipContext(eye, eye.add(player.getLookAngle().scale(64.0)),
-                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+        BlockHitResult hit = lookFor(player, 64);
         if (hit.getType() != HitResult.Type.BLOCK) return null;
         JsonObject target = new JsonObject();
         addPos(target, hit.getBlockPos());

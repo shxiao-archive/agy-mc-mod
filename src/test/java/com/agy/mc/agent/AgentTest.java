@@ -1,6 +1,7 @@
 package com.agy.mc.agent;
 
 import com.agy.mc.protocol.AgentPayloads.AgentImagePart;
+import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -95,6 +96,65 @@ class AgentTest {
         feed.add(alice, "damage", "again", true);
         notifier.tick(200_000);
         assertEquals(1, terminal.lines.size());
+    }
+
+    @Test
+    void eachDangerIsAttachedToOneAnswerOnly() {
+        feed.add(alice, "damaged", "ouch", true);
+        feed.add(alice, "chat_mention", "Bob said hi", false);
+        feed.add(bob, "died", "not alice", true);
+        assertEquals(List.of("ouch"), feed.takeAlerts(alice).stream().map(EventFeed.Event::text).toList());
+        assertEquals(List.of(), feed.takeAlerts(alice));
+        assertEquals(2, feed.since(alice, 0).size(), "the feed keeps them");
+        for (int i = 0; i < 20; i++) feed.add(alice, "damaged", "hit " + i, true);
+        assertEquals(EventFeed.MAX_ALERTS, feed.takeAlerts(alice).size());
+        assertEquals("not alice", feed.takeAlerts(bob).getFirst().text());
+    }
+
+    @Test
+    void theAgentHearsOfADangerEitherInAnAnswerOrInTheTerminal() {
+        FakeTerminal terminal = new FakeTerminal();
+        AutoNotifier notifier = new AutoNotifier(feed, terminal);
+        notifier.setEnabled(alice, true);
+        feed.add(alice, "damaged", "in an answer", true);
+        feed.takeAlerts(alice);
+        notifier.tick(100_000);
+        assertEquals(List.of(), terminal.lines);
+        feed.add(alice, "damaged", "in the terminal", true);
+        notifier.tick(100_000);
+        assertEquals(1, terminal.lines.size());
+        assertEquals(List.of(), feed.takeAlerts(alice));
+    }
+
+    @Test
+    void dangerEndsOnlyTheLongCallsOfThatPlayer() throws Exception {
+        RunningCalls calls = new RunningCalls();
+        List<String> stopped = new ArrayList<>();
+        RunningCalls.Call walk = calls.start(alice, alice, () -> stopped.add("walk"));
+        RunningCalls.Call fight = calls.start(alice, alice, null);
+        RunningCalls.Call other = calls.start(bob, bob, () -> stopped.add("other"));
+        JsonObject emergency = new JsonObject();
+        emergency.addProperty("interrupted", "under_attack");
+
+        CompletableFuture<Boolean> sleeping = CompletableFuture.supplyAsync(() -> {
+            try {
+                return walk.sleep(10_000);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+        assertTrue(calls.interrupt(alice, emergency));
+        assertFalse(sleeping.get(5, java.util.concurrent.TimeUnit.SECONDS));
+        assertFalse(calls.interrupt(alice, emergency), "once is enough");
+        assertEquals(List.of("walk"), stopped);
+        assertEquals(emergency, walk.emergency());
+        assertNull(fight.emergency());
+        assertTrue(other.sleep(1));
+
+        calls.end(walk);
+        assertTrue(calls.isActive(alice));
+        calls.end(fight);
+        assertFalse(calls.isActive(alice));
     }
 
     @Test

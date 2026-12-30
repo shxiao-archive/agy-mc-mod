@@ -58,8 +58,6 @@ public class AgyConfig {
     public int minPermissionLevel = 2;
 
     public boolean allowRunCommand = true;
-    public int maxFillBlocks = 32768;
-    public int maxBuildBlocks = 8192;
     public int maxScanBlocks = 16384;
     /** Chunks one tool call may load from disk or generate; already loaded chunks are free. */
     public int maxUnloadedChunks = 32;

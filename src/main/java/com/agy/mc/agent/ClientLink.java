@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Sends requests to player clients and matches the answers to them. */
 public final class ClientLink {
     /** Work without a time limit: the answer comes when it is done. */
-    private static final Set<String> TASKS = Set.of("goto", "mine", "explore", "farm", "follow", "combat");
+    private static final Set<String> TASKS = Set.of("walk", "break", "attack", "command", "hold");
 
     /** @param image JPEG bytes, or null */
     public record Reply(JsonObject json, byte[] image) {
@@ -46,6 +46,11 @@ public final class ClientLink {
         }
         ServerPlayNetworking.send(player, new AgentRequest(id, op, args.toString()));
         return future;
+    }
+
+    /** Sends something that needs no answer. Clients that do not know the op answer with an error, which nobody waits for. */
+    public static void tell(ServerPlayer player, String op, JsonObject args) {
+        if (supports(player)) ServerPlayNetworking.send(player, new AgentRequest(0, op, args.toString()));
     }
 
     int register(UUID player, String op, CompletableFuture<Reply> future) {

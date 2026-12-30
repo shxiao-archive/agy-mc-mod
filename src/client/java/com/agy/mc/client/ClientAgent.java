@@ -1,85 +1,82 @@
 package com.agy.mc.client;
 
 import com.agy.mc.AgyTerminalMod;
-import com.agy.mc.client.baritone.BaritoneLink;
-import com.agy.mc.client.baritone.BaritoneMotor;
-import com.agy.mc.client.control.ClientTask;
-import com.agy.mc.client.control.DigTask;
-import com.agy.mc.client.control.MoveKeys;
-import com.agy.mc.client.reflex.CombatTask;
+import com.agy.mc.client.unionclef.UnionClef;
+import com.agy.mc.client.unionclef.UnionClefLink;
 import com.agy.mc.client.vision.PovCapture;
 import com.agy.mc.protocol.AgentPayloads.AgentImagePart;
 import com.agy.mc.protocol.AgentPayloads.AgentRequest;
 import com.agy.mc.protocol.AgentPayloads.AgentResponse;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.blaze3d.platform.InputConstants;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.stream.Stream;
 
 /** Carries out the server's requests. One long task runs at a time; a new one ends the old one. */
 public final class ClientAgent {
-    /** Baritone writes its answer to a command a moment later. */
-    private static final int COMMAND_ANSWER_TICKS = 10;
-    private static final int MAX_DIG_TICKS = 20 * 28;
-
-    private record Command(int id, int firstMessage, boolean known, int[] ticksLeft) {}
-
+    private static final AiLease LEASE = new AiLease();
     private static ClientTask task;
     private static int taskId;
     private static String taskName = "";
-    private static int ticksLeft; // negative: no limit
-    private static final List<Command> COMMANDS = new ArrayList<>();
+    private static int ticksLeft;
 
     private ClientAgent() {}
+
+    /** Whether keys are being pressed by the AI right now and not by the player. */
+    public static boolean isSteering() {
+        return task != null || UnionClefLink.isWorking();
+    }
+
+    /** Whether the AI goes on although this screen is open. Not with a chest or crafting table, because there it uses the screen itself. */
+    public static boolean worksBehind(Screen screen) {
+        return screen != null && !(screen instanceof AbstractContainerScreen) && isSteering();
+    }
 
     static void handle(Minecraft client, AgentRequest request) {
         try {
             if (client.player == null) throw new IllegalStateException("The player is not in the world.");
-            run(client, client.player, request.id(), request.op(), JsonParser.parseString(request.json()).getAsJsonObject());
+            run(client, request.id(), request.op(), JsonParser.parseString(request.json()).getAsJsonObject());
         } catch (RuntimeException | LinkageError e) {
             AgyTerminalMod.LOGGER.warn("Request {} failed", request.op(), e);
             fail(request.id(), e.getMessage() == null ? e.toString() : e.getMessage());
         }
     }
 
-    private static void run(Minecraft client, LocalPlayer player, int id, String op, JsonObject args) {
+    private static void run(Minecraft client, int id, String op, JsonObject args) {
         switch (op) {
             case "status" -> answer(id, status(client));
-            case "reflex" -> {
-                ClientPlayerController.REFLEXES.configure(ClientPlayerController.REFLEXES.config().with(args));
-                answer(id, ClientPlayerController.REFLEXES.config().toJson());
+            case "lease" -> { // nobody waits for an answer
+                int ticks = args.get("ticks").getAsInt();
+                if (args.get("shorten").getAsBoolean()) LEASE.shorten(ticks);
+                else LEASE.set(ticks);
+            }
+            case "stop" -> {
+                stopAll(client);
+                answer(id, ClientTask.end("stopped"));
             }
             case "capture" -> capture(client, id, args.get("maxWidth").getAsInt());
-            case "dig" -> start(client, id, op, new DigTask(new BlockPos(args.get("x").getAsInt(), args.get("y").getAsInt(), args.get("z").getAsInt())), MAX_DIG_TICKS);
-            case "combat" -> start(client, id, op, new CombatTask(args.get("entityId").getAsInt(), args.get("retreatHealth").getAsDouble()),
-                    args.get("maxTicks").getAsInt());
-            case "goto", "mine", "explore", "farm", "follow" -> {
-                BaritoneMotor motor = BaritoneLink.get();
-                if (motor == null) {
-                    fail(id, "no_baritone");
+            case "hold" -> start(client, id, op, new HoldKeys(args), Integer.MAX_VALUE);
+            case "walk", "break", "attack", "command" -> {
+                UnionClef unionClef = UnionClefLink.get();
+                if (unionClef == null) {
+                    fail(id, "no_unionclef");
                     return;
                 }
                 endTask(client, "replaced"); // before the start, so that the old task's settings are back first
-                start(client, id, op, motor.start(player, op, args), args.has("maxTicks") ? args.get("maxTicks").getAsInt() : -1);
-            }
-            case "baritone_command" -> {
-                BaritoneMotor motor = BaritoneLink.get();
-                if (motor == null) {
-                    fail(id, "no_baritone");
-                    return;
-                }
-                int firstMessage = motor.messageCount();
-                String command = args.get("command").getAsString().trim().replaceFirst("^#", "");
-                COMMANDS.add(new Command(id, firstMessage, motor.command(command), new int[]{COMMAND_ANSWER_TICKS}));
+                start(client, id, op, unionClef.start(client, op, args), args.get("maxTicks").getAsInt());
             }
             default -> fail(id, "This client does not know the request '" + op + "'. Update agy-terminal.");
         }
@@ -87,7 +84,6 @@ public final class ClientAgent {
 
     private static void start(Minecraft client, int id, String op, ClientTask next, int maxTicks) {
         endTask(client, "replaced");
-        ClientPlayerController.stopMovement(client);
         task = next;
         taskId = id;
         taskName = op;
@@ -95,84 +91,75 @@ public final class ClientAgent {
     }
 
     /** Ends the running task, if any, and tells the server why. */
-    static void endTask(Minecraft client, String reason) {
+    private static void endTask(Minecraft client, String reason) {
         if (task != null) finish(client, ClientTask.end(reason));
     }
 
     private static void finish(Minecraft client, JsonObject answer) {
         ClientTask ended = task;
         task = null;
-        taskName = "";
         ended.close(client);
         answer(taskId, answer);
     }
 
-    /** Stops everything, also what the player told Baritone to do by themselves. */
-    static void cancelAll(Minecraft client) {
+    /** Stops everything, also what the player told UnionClef to do by themselves. */
+    private static void stopAll(Minecraft client) {
         endTask(client, "cancelled");
-        BaritoneMotor motor = BaritoneLink.getIfUsed();
-        if (motor != null && motor.isBusy()) motor.cancel();
+        if (UnionClefLink.get() != null) UnionClefLink.get().stop();
     }
 
-    static boolean isBusy() {
-        BaritoneMotor motor = BaritoneLink.getIfUsed();
-        return task != null || motor != null && motor.isBusy();
-    }
-
-    static boolean isFighting() {
-        return task instanceof CombatTask;
-    }
-
-    static boolean isDigging() {
-        return task instanceof DigTask;
-    }
-
-    /** @return whether a task steers through the movement keys */
-    static boolean tick(Minecraft client, LocalPlayer player, MoveKeys keys) {
-        COMMANDS.removeIf(command -> {
-            if (--command.ticksLeft()[0] > 0) return false;
-            JsonObject out = new JsonObject();
-            out.addProperty("knownCommand", command.known());
-            out.add("output", BaritoneLink.get().messagesSince(command.firstMessage()));
-            answer(command.id(), out);
-            return true;
-        });
-        if (task == null) return false;
-        boolean usesKeys = task.usesKeys();
-        if (ticksLeft == 0) {
-            endTask(client, "timeout");
-            return usesKeys;
+    static void tick(Minecraft client) {
+        UnionClef unionClef = UnionClefLink.get();
+        if (unionClef != null) unionClef.secure(); // on the title screen too
+        LocalPlayer player = client.player;
+        if (player == null || client.level == null) return;
+        AgyTerminalScreen.restore(client);
+        if (!player.isAlive()) {
+            LEASE.clear();
+            if (task != null) stopAll(client); // or UnionClef would respawn and go on
         }
-        ticksLeft--;
-        JsonObject answer = task.tick(client, player, keys);
-        if (answer != null) finish(client, answer);
-        return usesKeys;
-    }
-
-    static void setPaused(boolean paused) {
-        BaritoneMotor motor = BaritoneLink.getIfUsed();
-        if (motor != null) motor.setPaused(paused);
+        LEASE.tick(isHumanActing(client), unionClef != null && unionClef.isDefending());
+        if (task != null) {
+            JsonObject answer = ticksLeft-- <= 0 ? ClientTask.end("timeout") : task.tick(client, player);
+            if (answer != null) finish(client, answer);
+        }
+        if (unionClef != null) {
+            unionClef.guard(LEASE.isActive() && (task == null || task instanceof HoldKeys) && !player.isCreative() && !player.isSpectator());
+        }
     }
 
     /** After leaving a server nobody waits for answers any more. */
-    static void reset(Minecraft client) {
-        if (task != null) {
-            ClientTask ended = task;
-            task = null;
-            taskName = "";
-            ended.close(client);
-        }
-        COMMANDS.clear();
+    static void onDisconnect(Minecraft client) {
+        stopAll(client);
+        LEASE.clear();
+    }
+
+    /** Asks the keyboard and mouse themselves, because UnionClef presses the same keys. Typing in a screen does not count. */
+    private static boolean isHumanActing(Minecraft client) {
+        if (client.gui.screen() != null) return false;
+        Options o = client.options;
+        return client.mouseHandler.isLeftPressed() || client.mouseHandler.isRightPressed()
+                || Stream.of(o.keyUp, o.keyDown, o.keyLeft, o.keyRight, o.keyJump).anyMatch(key -> isHeld(client, key));
+    }
+
+    // shortcut: movement keys bound to extra mouse buttons are not noticed, ask GLFW for those too if somebody plays like that
+    private static boolean isHeld(Minecraft client, KeyMapping mapping) {
+        InputConstants.Key key = KeyMappingHelper.getBoundKeyOf(mapping);
+        return key.getType() == InputConstants.Type.KEYSYM && key.getValue() != InputConstants.UNKNOWN.getValue()
+                && InputConstants.isKeyDown(client.getWindow(), key.getValue());
     }
 
     private static JsonObject status(Minecraft client) {
         JsonObject out = new JsonObject();
-        BaritoneMotor motor = BaritoneLink.get();
-        out.addProperty("engine", motor == null ? "built-in" : "baritone " + BaritoneLink.version());
-        out.addProperty("task", task != null ? taskName : ClientPlayerController.isMoving() ? "walking" : "none");
-        out.add("reflexes", ClientPlayerController.REFLEXES.config().toJson());
-        if (!ClientPlayerController.REFLEXES.doing().isEmpty()) out.addProperty("reflexNow", ClientPlayerController.REFLEXES.doing());
-        if (motor != null) out.add("baritone", motor.status());
+        out.addProperty("agyTerminal", AgyTerminalMod.version());
+        out.addProperty("task", task == null ? "none" : taskName);
+        UnionClef unionClef = UnionClefLink.get();
+        if (unionClef != null) {
+            out.addProperty("selfDefense", LEASE.isActive() ? "on" : LEASE.humanPlays() ? "off, the player is playing" : "off");
+            out.add("unionclef", unionClef.status());
+        } else {
+            out.addProperty("unionclef", UnionClefLink.missing());
+        }
         out.addProperty("screenOpen", client.gui.screen() != null);
         return out;
     }

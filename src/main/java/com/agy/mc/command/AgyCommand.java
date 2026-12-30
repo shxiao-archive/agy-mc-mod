@@ -2,12 +2,10 @@ package com.agy.mc.command;
 
 import com.agy.mc.AgyTerminalMod;
 import com.agy.mc.agent.AutoNotifier;
-import com.agy.mc.agent.ClientLink;
 import com.agy.mc.config.AgyConfig;
 import com.agy.mc.mcp.MinecraftMcpServer;
 import com.agy.mc.network.TerminalPayloads;
 import com.agy.mc.session.AgySessionManager;
-import com.google.gson.JsonObject;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -41,11 +39,6 @@ public final class AgyCommand {
                         .executes(ctx -> showAuto(ctx.getSource()))
                         .then(Commands.literal("on").executes(ctx -> setAuto(ctx.getSource(), true)))
                         .then(Commands.literal("off").executes(ctx -> setAuto(ctx.getSource(), false))))
-                .then(Commands.literal("reflex")
-                        .executes(ctx -> setReflex(ctx.getSource(), null))
-                        .then(Commands.argument("mode", StringArgumentType.word())
-                                .suggests((ctx, builder) -> SharedSuggestionProvider.suggest(List.of("auto", "always", "off"), builder))
-                                .executes(ctx -> setReflex(ctx.getSource(), StringArgumentType.getString(ctx, "mode")))))
                 .then(Commands.literal("project")
                         .executes(ctx -> listProjects(ctx.getSource()))
                         .then(Commands.argument("target", StringArgumentType.greedyString())
@@ -101,26 +94,6 @@ public final class AgyCommand {
         source.sendSuccess(() -> Component.literal(on
                 ? "[Agy] 自动模式已开启：游戏事件会发送到你的 agy 终端（需要先用 /agy 打开会话）。在聊天中输入 @agy <内容> 也可以给它发消息。"
                 : "[Agy] 自动模式已关闭。").withStyle(ChatFormatting.GREEN), false);
-        return 1;
-    }
-
-    /** @param mode null only shows the settings */
-    private static int setReflex(CommandSourceStack source, String mode) {
-        ServerPlayer player = source.getPlayer();
-        if (player == null || !ClientLink.supports(player)) {
-            source.sendFailure(Component.literal("[Agy] 需要在客户端安装 agy-terminal 2.0 或更高版本。"));
-            return 0;
-        }
-        JsonObject args = new JsonObject();
-        if (mode != null) args.addProperty("mode", mode);
-        AgyTerminalMod.getClientLink().send(player, "reflex", args).whenComplete((reply, error) -> source.getServer().execute(() -> {
-            if (error != null || reply.error() != null) {
-                source.sendFailure(Component.literal("[Agy] " + (error != null ? "客户端没有响应。" : reply.error())));
-            } else {
-                source.sendSuccess(() -> Component.literal("[Agy] 本能反应: " + reply.json()
-                        + "\nauto = 仅在 AI 控制时, always = 手动游玩时也生效, off = 关闭").withStyle(ChatFormatting.GRAY), false);
-            }
-        }));
         return 1;
     }
 

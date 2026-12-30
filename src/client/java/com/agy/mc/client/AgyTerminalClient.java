@@ -1,6 +1,6 @@
 package com.agy.mc.client;
 
-import com.agy.mc.client.baritone.BaritoneLink;
+import com.agy.mc.client.unionclef.UnionClefLink;
 import com.agy.mc.network.TerminalPayloads;
 import com.agy.mc.protocol.AgentPayloads;
 import com.agy.mc.terminal.TerminalBuffer;
@@ -38,30 +38,18 @@ public class AgyTerminalClient implements ClientModInitializer {
             statusText = payload.message();
         });
 
-        ClientPlayNetworking.registerGlobalReceiver(TerminalPayloads.PlayerControlPayload.TYPE, (payload, context) ->
-                context.client().execute(() -> ClientPlayerController.handleControl(context.client(), payload))
-        );
-
-        ClientPlayNetworking.registerGlobalReceiver(TerminalPayloads.PlayerActionPayload.TYPE, (payload, context) ->
-                context.client().execute(() -> ClientPlayerController.handleAction(context.client(), payload))
-        );
-
-        ClientPlayNetworking.registerGlobalReceiver(TerminalPayloads.PlayerPathPayload.TYPE, (payload, context) ->
-                context.client().execute(() -> ClientPlayerController.handlePath(context.client(), payload))
-        );
-
         ClientPlayNetworking.registerGlobalReceiver(AgentPayloads.AgentRequest.TYPE, (payload, context) ->
                 context.client().execute(() -> ClientAgent.handle(context.client(), payload))
         );
 
-        ClientTickEvents.START_CLIENT_TICK.register(ClientPlayerController::tick);
-        BaritoneLink.exitAfter(Thread.currentThread());
+        ClientTickEvents.START_CLIENT_TICK.register(ClientAgent::tick);
+        UnionClefLink.exitAfter(Thread.currentThread());
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             sessionRunning = false;
             statusText = "Disconnected";
             BUFFER.clear();
-            ClientPlayerController.onDisconnect(client);
+            ClientAgent.onDisconnect(client);
         });
     }
 

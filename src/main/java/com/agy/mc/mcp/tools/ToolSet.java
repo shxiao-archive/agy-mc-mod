@@ -1,6 +1,7 @@
 package com.agy.mc.mcp.tools;
 
 import com.agy.mc.agent.ClientLink;
+import com.agy.mc.agent.RunningCalls;
 import com.agy.mc.config.AgyConfig;
 import com.agy.mc.mcp.McpTool;
 import com.agy.mc.mcp.ServerThread;
@@ -21,8 +22,12 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.Comparator;
 import java.util.List;
@@ -42,8 +47,15 @@ public abstract class ToolSet {
     protected static final int MAX_WAIT_SECONDS = 45;
     protected static final String PLAYER_DESC = "Target player username (defaults to the player who owns this terminal)";
 
-    /** What a client without Baritone answers to requests that need it. */
-    protected static final String NO_BARITONE = "no_baritone";
+    /** What a client without UnionClef answers to requests that need it. */
+    private static final String NO_UNIONCLEF = "no_unionclef";
+    protected static final String UNIONCLEF_HINT = "The player's game has no working UnionClef mod, which does all walking, mining, fighting and crafting. "
+            + "Tell the player: put unionclef-1.0.1+26.2.jar into the mods folder of their game, next to agy-terminal 3.0 or newer, remove a separate "
+            + "baritone-api-fabric jar (UnionClef brings its own Baritone), and restart the game. Download: "
+            + "https://github.com/smallduuude/unionclef-26.3-native/releases/tag/v1.0.1-26.2 . Until then teleport_player and the tools for "
+            + "blocks, items and commands still work.";
+    protected static final String CLIENT_HINT = "This player's game has no agy-terminal 3.0 or newer, so it takes no orders. A real player needs the mod "
+            + "in the mods folder of their own game; for a Carpet fake player use run_command 'player <name> ...'.";
 
     protected final ToolEnv env;
     protected final MinecraftServer server;
@@ -65,11 +77,12 @@ public abstract class ToolSet {
         return ServerThread.caller();
     }
 
-    /** Asks the player's game client to do something. Null if this client has no agy-terminal 2.0 or newer. */
+    /** Asks the player's game client to do something. */
     protected CompletableFuture<ClientLink.Reply> askClient(String playerName, String op, JsonObject args) {
         return runOnServer(() -> {
             ServerPlayer player = requirePlayer(playerName);
-            return ClientLink.supports(player) ? env.link().send(player, op, args) : null;
+            if (!ClientLink.supports(player)) throw new IllegalArgumentException(CLIENT_HINT);
+            return env.link().send(player, op, args);
         });
     }
 
@@ -89,24 +102,30 @@ public abstract class ToolSet {
 
     /**
      * Runs a long task on the player's client. The result has a "status" of finished or, after the wait, running; the end of
-     * a running task then becomes an event. Null if this client cannot do the task (too old, or no Baritone).
+     * a running task then becomes an event.
+     * @param label names the task in that event
      */
-    protected JsonObject runTask(String playerName, String op, JsonObject args, double waitSeconds) {
+    protected JsonObject runTask(String playerName, String op, JsonObject args, double maxSeconds, double waitSeconds, String label) {
+        args.addProperty("maxTicks", (int) (maxSeconds * 20));
         CompletableFuture<ClientLink.Reply> pending = askClient(playerName, op, args);
-        if (pending == null) return null;
-        ClientLink.Reply reply = await(pending, waitSeconds);
+        CompletableFuture<ClientLink.Reply> first = pending;
+        RunningCalls.Call call = ServerThread.call();
+        if (op.equals("command") && call != null) { // UnionClef defends itself and goes on, but the model should hear about danger at once
+            first = pending.applyToEither(call.danger().thenApply(danger -> (ClientLink.Reply) null), reply -> reply);
+        }
+        ClientLink.Reply reply = await(first, Math.max(1.5, waitSeconds)); // even without a wait, refusals should show
         JsonObject out = new JsonObject();
         if (reply == null) {
             pending.thenAccept(late -> {
                 String reason = late.error() != null ? late.error() : late.json().get("reason").getAsString();
                 if (!reason.equals("replaced") && !reason.equals("cancelled")) {
-                    addTaskEvent(playerName, op + " ended: " + reason);
+                    addTaskEvent(playerName, label + " ended: " + reason);
                 }
             });
             out.addProperty("status", "running");
             return out;
         }
-        if (NO_BARITONE.equals(reply.error())) return null;
+        if (NO_UNIONCLEF.equals(reply.error())) throw new IllegalArgumentException(UNIONCLEF_HINT);
         if (reply.error() != null) throw new IllegalArgumentException(reply.error());
         out.addProperty("status", "finished");
         reply.json().entrySet().forEach(e -> out.add(e.getKey(), e.getValue()));
@@ -121,8 +140,11 @@ public abstract class ToolSet {
         });
     }
 
+    /** @return false if the call has to end now */
     protected static boolean sleep(long millis) {
         try {
+            RunningCalls.Call call = ServerThread.call();
+            if (call != null) return call.sleep(millis);
             Thread.sleep(millis);
             return true;
         } catch (InterruptedException e) {
@@ -131,8 +153,38 @@ public abstract class ToolSet {
         }
     }
 
+    /** Call after a walk, before doing what the walk was for. */
+    protected static void endIfInterrupted() {
+        if (ServerThread.call() != null && ServerThread.call().emergency() != null) throw new RunningCalls.Interrupted();
+    }
+
     protected static double waitSeconds(JsonObject args, String key, double def) {
         return Math.max(0, Math.min(MAX_WAIT_SECONDS, optDouble(args, key, def)));
+    }
+
+    /** The exact name of the player a call is about. */
+    protected String playerName(JsonObject args) {
+        return runOnServer(() -> requirePlayer(optString(args, "player")).getName().getString());
+    }
+
+    protected Vec3 addPosition(JsonObject out, String playerName) {
+        Vec3 at = runOnServer(() -> requirePlayer(playerName).position());
+        out.addProperty("x", round(at.x));
+        out.addProperty("y", round(at.y));
+        out.addProperty("z", round(at.z));
+        return at;
+    }
+
+    /** The block at the crosshair, or null. */
+    protected static BlockPos blockInSight(ServerPlayer player, double range) {
+        BlockHitResult hit = lookFor(player, range);
+        return hit.getType() == HitResult.Type.BLOCK ? hit.getBlockPos() : null;
+    }
+
+    protected static BlockHitResult lookFor(ServerPlayer player, double range) {
+        Vec3 eye = player.getEyePosition();
+        return player.level().clip(new ClipContext(eye, eye.add(player.getLookAngle().scale(range)),
+                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
     }
 
     protected ServerPlayer requirePlayer(String name) {

@@ -4,6 +4,7 @@ import com.agy.mc.agent.AutoNotifier;
 import com.agy.mc.agent.ClientLink;
 import com.agy.mc.agent.EventFeed;
 import com.agy.mc.agent.GameEvents;
+import com.agy.mc.agent.RunningCalls;
 import com.agy.mc.command.AgyCommand;
 import com.agy.mc.config.AgyConfig;
 import com.agy.mc.mcp.MinecraftMcpServer;
@@ -36,6 +37,7 @@ public class AgyTerminalMod implements ModInitializer {
     private static volatile EventFeed events;
     private static volatile ClientLink clientLink;
     private static volatile AutoNotifier notifier;
+    private static final RunningCalls CALLS = new RunningCalls();
 
     @Override
     public void onInitialize() {
@@ -134,7 +136,7 @@ public class AgyTerminalMod implements ModInitializer {
                     if (mgr != null) mgr.submitLine(player, line);
                 }
             });
-            tools = new MinecraftMcpTools(new ToolEnv(server, config, clientLink, events, notifier));
+            tools = new MinecraftMcpTools(new ToolEnv(server, config, clientLink, events, notifier, CALLS));
             if (config.mcpEnabled && config.loadError == null) {
                 try {
                     MinecraftMcpServer mcp = new MinecraftMcpServer(config, tools);
@@ -197,8 +199,8 @@ public class AgyTerminalMod implements ModInitializer {
         return events;
     }
 
-    public static ClientLink getClientLink() {
-        return clientLink;
+    public static RunningCalls getCalls() {
+        return CALLS;
     }
 
     public static AutoNotifier getNotifier() {

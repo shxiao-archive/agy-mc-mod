@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerConnection;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
@@ -21,6 +22,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -31,13 +34,14 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 /**
- * Plays through every kind of tool with a real client on a real dedicated server. Runs the same with and without
- * Baritone (-PwithBaritone). All checks run even if one fails.
+ * Plays through every kind of tool with a real client on a real dedicated server. What needs UnionClef (-PwithUnionClef) or
+ * WorldEdit runs only when that mod is there. All checks run even if one fails.
  */
 public class AgyClientGameTest implements FabricClientGameTest {
     static final Logger LOGGER = LoggerFactory.getLogger("agy-gametest");
     private static final int GROUND = -60; // where feet are in a flat world
-    private static final boolean BARITONE = FabricLoader.getInstance().isModLoaded("baritone");
+    private static final boolean UNIONCLEF = FabricLoader.getInstance().isModLoaded("altoclef");
+    private static final boolean WORLDEDIT = FabricLoader.getInstance().isModLoaded("worldedit");
 
     private final List<String> failures = new ArrayList<>();
     /** What the player and the mobs did during the current check, for when it fails. */
@@ -78,7 +82,7 @@ public class AgyClientGameTest implements FabricClientGameTest {
         if (!failures.isEmpty()) {
             throw new AssertionError(failures.size() + " checks failed:\n" + String.join("\n", failures));
         }
-        LOGGER.info("ALL CHECKS PASSED (Baritone: {})", BARITONE);
+        LOGGER.info("ALL CHECKS PASSED (UnionClef: {}, WorldEdit: {})", UNIONCLEF, WORLDEDIT);
     }
 
     private void everything() {
@@ -88,47 +92,8 @@ public class AgyClientGameTest implements FabricClientGameTest {
             JsonObject state = ok("get_situational_state", "{}");
             expect(state.toString(), state.get("health").getAsString().startsWith("20") && state.getAsJsonArray("dangers").toString().contains("lava")
                     && state.getAsJsonObject("usefulBlocks").has("minecraft:crafting_table"));
-            expect("client: " + state.get("client"), state.get("client").isJsonObject());
-        });
-
-        check("walk_to goes around a wall", () -> {
-            command("fill 4 -60 -4 4 -58 4 stone");
-            JsonObject out = ok("walk_to", "{\"x\":8.5,\"z\":0.5}");
-            expect(out.toString(), distanceTo(8.5, GROUND, 0.5) < 2);
-            expectBlock(4, GROUND, 0, "stone");
-            expect(out.toString(), out.get("engine").getAsString().equals(BARITONE ? "baritone" : "built-in"));
-        });
-
-        check("walk_to climbs a ladder and opens a door", () -> {
-            command("fill 6 -60 -1 9 -56 2 stone");
-            command("fill 5 -60 0 5 -56 0 ladder[facing=west]");
-            JsonObject up = ok("walk_to", "{\"x\":7.5,\"y\":-55,\"z\":0.5,\"maxSeconds\":30}");
-            expect("up: " + up, distanceTo(7.5, -55, 0.5) < 2);
-
-            reset();
-            command("fill 4 -60 -8 4 -58 8 stone");
-            command("setblock 4 -60 0 oak_door[half=lower,facing=east]");
-            command("setblock 4 -59 0 oak_door[half=upper,facing=east]");
-            JsonObject through = ok("walk_to", "{\"x\":8.5,\"z\":0.5,\"maxSeconds\":30}");
-            expect("door: " + through, distanceTo(8.5, GROUND, 0.5) < 2);
-        });
-
-        check("walk_to says so when there is no way, and leaves the walls alone", () -> {
-            command("fill 6 -60 -3 12 -57 3 stone hollow");
-            JsonObject out = json("walk_to", "{\"x\":9.5,\"y\":-60,\"z\":0.5,\"maxSeconds\":15}");
-            expect(out.toString(), distanceTo(9.5, GROUND, 0.5) > 2 && !out.toString().contains("\"arrived\":true"));
-            expectBlock(6, GROUND, 0, "stone");
-        });
-
-        check("a running walk stops on stop_player_control", () -> {
-            ok("walk_to", "{\"x\":40.5,\"z\":0.5,\"waitForArrival\":false}");
-            context.waitTicks(30);
-            ok("stop_player_control", "{}");
-            context.waitTicks(10);
-            Vec3 stopped = onServer(ServerPlayer::position);
-            context.waitTicks(20);
-            expect("moved before the stop: " + stopped, stopped.x > 2 && stopped.x < 35);
-            expect("still moving", onServer(ServerPlayer::position).distanceTo(stopped) < 0.1);
+            JsonObject client = state.getAsJsonObject("client");
+            expect(client.toString(), client.has("agyTerminal") && client.get("unionclef").isJsonObject() == UNIONCLEF);
         });
 
         check("move_player still holds keys for the asked time", () -> {
@@ -137,62 +102,10 @@ public class AgyClientGameTest implements FabricClientGameTest {
             expect("moved " + onServer(ServerPlayer::position), onServer(ServerPlayer::getZ) > 2);
         });
 
-        check("holding attack digs without any screen open", () -> {
-            command("setblock 0 -60 2 dirt");
-            command("setblock 0 -59 2 dirt");
-            ok("look_at", "{\"x\":0.5,\"y\":-58.5,\"z\":2.5}");
-            ok("player_action", "{\"action\":\"attack\",\"trigger\":\"continuous\",\"durationTicks\":60}");
-            context.waitTicks(70);
-            expectBlock(0, -59, 2, "air");
-        });
-
-        check("mine_block walks up and takes the right tool", () -> {
-            give("iron_pickaxe", 1);
-            command("item replace entity " + me + " hotbar.0 with stick");
-            command("item replace entity " + me + " inventory.3 with iron_pickaxe");
-            command("setblock 10 -60 0 iron_ore");
-            ok("mine_block", "{\"x\":10,\"y\":-60,\"z\":0}");
-            expectBlock(10, GROUND, 0, "air");
-        });
-
-        check("collect_resource gathers logs with the client digging", () -> {
-            give("iron_axe", 1);
-            command("fill 6 -60 2 6 -58 2 oak_log");
-            command("fill 9 -60 -3 9 -59 -3 oak_log");
-            JsonObject out = ok("collect_resource", "{\"resource\":\"wood\",\"count\":4}");
-            expect(out.toString(), count("oak_log") >= 4);
-            expect(out.toString(), out.getAsJsonObject("collected").get("minecraft:oak_log").getAsInt() >= 4);
-        });
-
-        check("collect_resource refuses ore without a fitting tool", () -> {
-            command("setblock 5 -60 0 diamond_ore");
-            expectError("collect_resource", "{\"resource\":\"diamond\",\"count\":1}", "tool");
-        });
-
-        check("craft_item works by hand, at a table, and names what is missing", () -> {
-            give("oak_log", 3);
-            ok("craft_item", "{\"item\":\"oak_planks\",\"count\":12}");
-            ok("craft_item", "{\"item\":\"stick\",\"count\":4}");
-            expect("planks " + count("oak_planks") + " sticks " + count("stick"), count("oak_planks") == 10 && count("stick") == 4 && count("oak_log") == 0);
-            expectError("craft_item", "{\"item\":\"wooden_pickaxe\"}", "crafting");
-            command("setblock 6 -60 3 crafting_table");
-            ok("craft_item", "{\"item\":\"wooden_pickaxe\"}");
-            expect("pickaxe", count("wooden_pickaxe") == 1 && count("oak_planks") == 7 && count("stick") == 2);
-            expectError("craft_item", "{\"item\":\"diamond_pickaxe\"}", "diamond");
-            expect("nothing was used up", count("stick") == 2);
-        });
-
-        check("smelt_item loads the furnace, waits and takes the result", () -> {
-            command("setblock 6 -60 0 furnace");
-            give("raw_iron", 3);
-            give("coal", 2);
-            JsonObject out = ok("smelt_item", "{\"item\":\"iron_ingot\",\"count\":2,\"maxSeconds\":40}");
-            expect(out.toString(), count("iron_ingot") == 2 && count("raw_iron") == 1 && count("coal") == 1);
-        });
-
         check("manage_container looks, stores and takes", () -> {
-            command("setblock 7 -60 0 chest");
-            command("item replace block 7 -60 0 container.4 with diamond 5");
+            int x = UNIONCLEF ? 7 : 3; // walking there needs UnionClef
+            command("setblock " + x + " -60 0 chest");
+            command("item replace block " + x + " -60 0 container.4 with diamond 5");
             give("cobblestone", 40);
             JsonObject seen = ok("manage_container", "{}");
             expect(seen.toString(), seen.toString().contains("minecraft:diamond"));
@@ -202,69 +115,10 @@ public class AgyClientGameTest implements FabricClientGameTest {
             expect("in the chest", ok("manage_container", "{}").toString().contains("minecraft:cobblestone"));
         });
 
-        check("engage_combat kills two zombies and survives", () -> {
-            command("item replace entity " + me + " inventory.0 with iron_sword");
-            command("item replace entity " + me + " armor.chest with iron_chestplate");
-            for (int z : new int[]{-3, 3}) {
-                command("summon zombie 8 -60 " + z + " {equipment:{head:{id:\"minecraft:iron_helmet\"}}}");
-            }
-            JsonObject out = ok("engage_combat", "{\"entityType\":\"zombie\",\"kills\":2,\"maxSeconds\":45}");
-            context.waitTicks(25);
-            expect(out.toString(), mobs("zombie") == 0 && onServer(ServerPlayer::getHealth) > 6);
-        });
-
-        check("engage_combat keeps away from a creeper about to blow up", () -> {
-            command("item replace entity " + me + " hotbar.0 with iron_sword");
-            command("summon creeper 7 -60 0");
-            JsonObject out = ok("engage_combat", "{\"entityType\":\"creeper\",\"maxSeconds\":45}");
-            expect(out + " health " + onServer(ServerPlayer::getHealth), mobs("creeper") == 0 && onServer(ServerPlayer::getHealth) > 6);
-        });
-
-        check("reflexes do nothing during manual play unless asked to", () -> {
-            give("bread", 5);
-            onServer(p -> {
-                p.getFoodData().setFoodLevel(8);
-                return null;
-            });
-            context.waitTicks(80);
-            expect("ate by itself", count("bread") == 5);
-            expect("bad mode", mcp.call("configure_reflexes", "{\"mode\":\"berserk\"}").isError());
-            JsonObject on = ok("configure_reflexes", "{\"mode\":\"always\"}");
-            expect(on.toString(), on.toString().contains("always"));
-            waitUntil("eats", () -> count("bread") < 5 && onServer(p -> p.getFoodData().getFoodLevel()) > 8, 200);
-        });
-
-        check("reflexes get the player out of lava", () -> {
-            ok("configure_reflexes", "{\"mode\":\"always\"}");
-            command("effect give " + me + " fire_resistance 60 0 true");
-            command("fill -1 -61 -1 1 -61 1 lava");
-            command("tp " + me + " 0.5 -61 0.5");
-            waitUntil("leaves the lava", () -> !onServer(p -> p.isInLava()), 200);
-            waitUntil("stands outside", () -> onServer(p -> p.onGround() && !p.isInLava()), 100);
-        });
-
-        check("reflexes come up for air", () -> {
-            ok("configure_reflexes", "{\"mode\":\"always\"}");
-            command("fill -4 -63 -4 4 -61 4 water");
-            command("fill -5 -60 -5 5 -56 5 glass outline");
-            command("fill -4 -60 -4 4 -58 4 water"); // one block of air is left under the roof
-            onServer(p -> {
-                p.setAirSupply(40);
-                return null;
-            });
-            waitUntil("breathes", () -> onServer(p -> p.getAirSupply() > 100), 300);
-        });
-
-        check("reflexes hit back", () -> {
-            ok("configure_reflexes", "{\"mode\":\"always\"}");
-            command("item replace entity " + me + " hotbar.4 with diamond_sword");
-            command("summon zombie 2 -60 2 {equipment:{head:{id:\"minecraft:iron_helmet\"}}}");
-            waitUntil("kills the zombie", () -> mobs("zombie") == 0, 400);
-        });
-
         check("capture_pov returns a picture of the world", () -> {
             command("fill 6 -60 -3 6 -56 3 gold_block");
             ok("look_at", "{\"x\":6.5,\"y\":-58,\"z\":0.5}");
+            context.waitTicks(10);
             connection.waitForChunksRender();
             Mcp.Result shot = mcp.call("capture_pov", "{\"maxWidth\":512}");
             expect(shot.text(), !shot.isError() && shot.imageBase64() != null);
@@ -284,6 +138,12 @@ public class AgyClientGameTest implements FabricClientGameTest {
             command("damage " + me + " 3 minecraft:generic");
             Mcp.Result news = mcp.await(waiting);
             expect(news.text(), news.text().contains("damaged") && news.text().contains("\"terminalPush\":false"));
+            context.runOnClient(client -> {
+                client.player.connection.sendChat("help");
+                client.player.connection.sendChat("@agy come here");
+            });
+            JsonObject words = ok("get_recent_events", "{\"since\":" + before + ",\"types\":\"owner_message\",\"waitSeconds\":5}");
+            expect(words.toString(), words.toString().contains("come here"));
             expect("on", ok("watch_events", "{\"enabled\":true}").get("terminalPush").getAsBoolean());
             expect("on", AgyTerminalMod.getNotifier().isEnabled(onServer(ServerPlayer::getUUID)));
             expect("off", !ok("watch_events", "{\"enabled\":false}").get("terminalPush").getAsBoolean());
@@ -301,8 +161,32 @@ public class AgyClientGameTest implements FabricClientGameTest {
             context.getInput().pressKey(InputConstants.KEY_RETURN);
             waitUntil("answers", () -> terminalText().split("hello", -1).length == 3, 100);
 
-            ok("walk_to", "{\"x\":6.5,\"z\":0.5}");
-            expect("walked", distanceTo(6.5, GROUND, 0.5) < 2);
+            if (UNIONCLEF) {
+                ok("walk_to", "{\"x\":6.5,\"z\":0.5}");
+                expect("walked", distanceTo(6.5, GROUND, 0.5) < 2);
+                expectTerminal("after walking");
+                command("setblock 9 -60 0 stone");
+                give("wooden_pickaxe", 1);
+                ok("mine_block", "{\"x\":9,\"y\":-60,\"z\":0}");
+                expectBlock(9, GROUND, 0, "air");
+                expectTerminal("after mining");
+                give("oak_log", 4);
+                ok("unionclef_command", "{\"command\":\"@get stone_axe\",\"waitSeconds\":1}");
+                ok("unionclef_command", "{\"command\":\"@get wooden_axe\"}");
+                expect("axes " + count("wooden_axe"), count("wooden_axe") == 1);
+                waitUntil("the terminal is back after crafting", () -> terminalOpen(), 20);
+                give("iron_sword", 1);
+                zombie(6, 6);
+                waitUntil("kills the zombie behind the terminal", () -> mobs("zombie") == 0, 400);
+                expect("health " + health(), health() > 10);
+                expectTerminal("after a fight");
+                onServer(p -> {
+                    p.setHealth(20);
+                    return null;
+                });
+            }
+            eatByHand();
+            expectTerminal("after eating");
             Mcp.Result shot = mcp.call("capture_pov", "{}");
             expect(shot.text(), !shot.isError());
             Files.write(Path.of("capture_pov_behind_terminal.jpg"), Base64.getDecoder().decode(shot.imageBase64()));
@@ -316,80 +200,375 @@ public class AgyClientGameTest implements FabricClientGameTest {
             context.takeScreenshot("terminal");
             ok("watch_events", "{\"enabled\":false}");
             context.runOnClient(client -> {
+                client.gui.screen().onClose();
                 client.player.connection.sendCommand("agy stop");
-                client.gui.setScreen(null);
             });
             command("deop " + me);
         });
 
-        check("follow_entity follows until stopped", () -> {
-            command("summon armor_stand 9 -60 0");
-            ok("follow_entity", "{\"entityType\":\"minecraft:armor_stand\"}");
-            waitUntil("gets near", () -> distanceTo(9, GROUND, 0) < 4.5, 200);
+        check("use_item holds the button until the food is eaten", this::eatByHand);
+
+        check("run_command returns what the game says, to the console and to the player", () -> {
+            expect("console", ok("run_command", "{\"command\":\"difficulty\"}").getAsJsonArray("output").size() == 1);
+            expect("direct", ok("run_command", "{\"command\":\"tellraw @s \\\"psst\\\"\",\"asPlayer\":\"" + me + "\"}").toString().contains("[\"psst\"]"));
+            expectError("run_command", "{\"command\":\"setblock 0 0\"}", "setblock 0 0");
+            ok("give_item", "{\"item\":\"minecraft:torch\",\"count\":3}");
+            expect("torches", count("torch") == 3);
+            ok("set_block", "{\"x\":3,\"y\":-60,\"z\":0,\"block\":\"oak_stairs[facing=north]\"}");
+            expectBlock(3, GROUND, 0, "oak_stairs");
+        });
+
+        if (WORLDEDIT) worldEdit();
+        if (!UNIONCLEF) withoutUnionClef();
+        else {
+            moving();
+            working();
+            safety();
+            command("gamerule natural_health_regeneration true");
+            guard();
+            interruptions();
+            command("gamerule natural_health_regeneration false");
+        }
+    }
+
+    private void withoutUnionClef() {
+        check("what needs UnionClef says how to get it", () -> {
+            for (String call : List.of("walk_to {\"x\":8.5,\"z\":0.5}", "unionclef_command {\"command\":\"@get oak_log\"}", "unionclef_status {}")) {
+                String[] parts = call.split(" ", 2);
+                expectError(parts[0], parts[1], "unionclef-1.0.1+26.2.jar");
+            }
+            command("setblock 6 -60 0 stone");
+            expectError("mine_block", "{\"x\":6,\"y\":-60,\"z\":0}", "UnionClef");
+            command("summon pig 5 -60 5");
+            expectError("attack_entity", "{\"entityType\":\"pig\"}", "UnionClef");
             ok("stop_player_control", "{}");
         });
-
-        if (BARITONE) baritone();
-        else withoutBaritone();
     }
 
-    private void withoutBaritone() {
-        check("baritone tools fall back or say what is missing", () -> {
-            JsonObject out = ok("baritone_goto", "{\"x\":8.5,\"z\":0.5}");
-            expect(out.toString(), distanceTo(8.5, GROUND, 0.5) < 2.5);
-            command("setblock 8 -60 4 dirt");
-            ok("baritone_mine", "{\"blocks\":\"minecraft:dirt\",\"count\":1}");
-            expect("dirt " + count("dirt"), count("dirt") == 1);
-            expectError("baritone_farm", "{}", "Baritone");
-            expectError("baritone_command", "{\"command\":\"help\"}", "Baritone");
-            ok("baritone_status", "{}");
-            ok("baritone_cancel", "{}");
+    private void worldEdit() {
+        check("WorldEdit answers come back, and its undo brings chests back with their contents", () -> {
+            command("op " + me);
+            command("setblock 6 -60 6 chest");
+            command("item replace block 6 -60 6 container.4 with diamond 5");
+            ok("run_command", "{\"command\":\"//pos1 5,-60,5\"}");
+            ok("run_command", "{\"command\":\"//pos2 7,-58,7\"}");
+            JsonObject set = ok("run_command", "{\"command\":\"//set stone\"}");
+            expect(set.toString(), set.getAsJsonArray("output").toString().contains("27"));
+            expectBlock(6, GROUND, 6, "stone");
+            expectError("run_command", "{\"command\":\"//set nosuchblock\"}", "nosuchblock");
+            JsonObject undo = ok("run_command", "{\"command\":\"//undo\"}");
+            expect(undo.toString(), !undo.getAsJsonArray("output").isEmpty());
+            expectBlock(6, GROUND, 6, "chest");
+            expect("contents", ok("manage_container", "{\"x\":6,\"y\":-60,\"z\":6}").toString().contains("\"minecraft:diamond\":5"));
+
+            ok("run_command", "{\"command\":\"//limit 20\"}");
+            expectError("run_command", "{\"command\":\"//set stone\"}", "Max blocks");
+            ok("run_command", "{\"command\":\"//undo\"}");
+            ok("run_command", "{\"command\":\"//limit\"}");
+            command("deop " + me);
+            mcp.call("run_command", "{\"command\":\"//set stone\"}");
+            expectBlock(5, GROUND, 5, "air"); // the AI may not do more with WorldEdit than its player
         });
     }
 
-    private void baritone() {
-        check("baritone_goto digs through where walk_to does not", () -> {
-            give("diamond_pickaxe", 1);
-            command("fill 5 -60 -6 11 -56 6 stone hollow");
-            command("setblock 8 -60 0 air");
-            JsonObject out = ok("baritone_goto", "{\"x\":8.5,\"y\":-60,\"z\":0.5,\"waitSeconds\":40}");
-            expect(out.toString(), distanceTo(8.5, GROUND, 0.5) < 2);
+    private void moving() {
+        check("walk_to goes around a wall", () -> {
+            command("fill 4 -60 -4 4 -58 4 stone");
+            JsonObject out = ok("walk_to", "{\"x\":8.5,\"z\":0.5}");
+            expect(out.toString(), distanceTo(8.5, GROUND, 0.5) < 2 && out.get("arrived").getAsBoolean());
+            expectBlock(4, GROUND, 0, "stone");
         });
 
-        check("baritone_mine digs down to an ore nobody can see", () -> {
-            give("diamond_pickaxe", 1);
-            command("setblock 6 -63 2 diamond_ore");
-            JsonObject out = ok("baritone_mine", "{\"blocks\":\"minecraft:diamond_ore\",\"count\":1,\"waitSeconds\":40}");
-            expect(out.toString(), count("diamond") == 1);
+        check("walk_to climbs a ladder and opens a door", () -> {
+            command("fill 6 -60 -1 9 -56 2 stone");
+            command("fill 5 -60 0 5 -56 0 ladder[facing=west]");
+            JsonObject up = ok("walk_to", "{\"x\":7.5,\"y\":-55,\"z\":0.5,\"maxSeconds\":30}");
+            expect("up: " + up, distanceTo(7.5, -55, 0.5) < 2);
+
+            reset();
+            command("fill 4 -60 -20 4 -58 20 stone");
+            command("setblock 4 -60 0 oak_door[half=lower,facing=east]");
+            command("setblock 4 -59 0 oak_door[half=upper,facing=east]");
+            JsonObject through = ok("walk_to", "{\"x\":8.5,\"z\":0.5,\"maxSeconds\":30}");
+            expect("door: " + through, distanceTo(8.5, GROUND, 0.5) < 2);
         });
 
-        check("baritone_command, status and cancel", () -> {
-            JsonObject version = ok("baritone_command", "{\"command\":\"version\"}");
-            expect(version.toString(), version.toString().contains("ersion"));
-            ok("baritone_goto", "{\"x\":60,\"z\":0,\"waitSeconds\":1}");
-            JsonObject busy = ok("baritone_status", "{}");
-            LOGGER.info("busy: {}", busy);
-            ok("baritone_cancel", "{}");
-            context.waitTicks(20);
+        check("walk_to says so when there is no way, and leaves the walls alone, where @goto digs", () -> {
+            give("diamond_pickaxe", 1);
+            command("fill 6 -61 -3 12 -57 3 stone hollow");
+            JsonObject out = ok("walk_to", "{\"x\":9.5,\"y\":-60,\"z\":0.5,\"maxSeconds\":25}");
+            expect(out.toString(), distanceTo(9.5, GROUND, 0.5) > 2 && !out.get("arrived").getAsBoolean());
+            for (int z = -3; z <= 3; z++) for (int y = -60; y <= -58; y++) expectBlock(6, y, z, "stone");
+            JsonObject dug = ok("unionclef_command", "{\"command\":\"@goto 9 -60 0\"}");
+            expect(dug.toString(), distanceTo(9.5, GROUND, 0.5) < 2 && dug.get("reason").getAsString().equals("finished"));
+        });
+
+        check("a running walk stops on stop_player_control", () -> {
+            ok("walk_to", "{\"x\":60.5,\"z\":0.5,\"waitForArrival\":false}");
+            context.waitTicks(30);
+            ok("stop_player_control", "{}");
+            context.waitTicks(10);
             Vec3 stopped = onServer(ServerPlayer::position);
             context.waitTicks(20);
+            expect("moved before the stop: " + stopped, stopped.x > 2 && stopped.x < 50);
             expect("still moving", onServer(ServerPlayer::position).distanceTo(stopped) < 0.1);
+            expect("UnionClef is still busy", !UnionClefState.isActive());
+        });
+    }
+
+    private void working() {
+        check("mine_block walks up, takes the right tool and breaks only that block", () -> {
+            command("item replace entity " + me + " hotbar.0 with stick");
+            command("item replace entity " + me + " inventory.3 with iron_pickaxe");
+            command("fill 10 -60 0 10 -59 1 iron_ore");
+            JsonObject out = ok("mine_block", "{\"x\":10,\"y\":-60,\"z\":0}");
+            expect(out.toString(), out.get("destroyed").getAsBoolean());
+            expectBlock(10, GROUND, 0, "air");
+            expectBlock(10, GROUND, 1, "iron_ore");
+            expectBlock(10, GROUND + 1, 0, "iron_ore");
+
+            context.runOnClient(client -> client.gui.setScreen(new PauseScreen(true))); // as after switching to another window
+            ok("mine_block", "{\"x\":10,\"y\":-60,\"z\":1}");
+            context.runOnClient(client -> client.gui.setScreen(null));
+            expectBlock(10, GROUND, 1, "air");
         });
 
-        check("baritone_farm harvests", () -> {
-            command("fill 3 -61 -1 5 -61 1 farmland[moisture=7]");
-            command("fill 3 -60 -1 5 -60 1 wheat[age=7]");
-            ok("baritone_farm", "{\"range\":10,\"waitSeconds\":15}");
-            waitUntil("wheat", () -> count("wheat") > 0, 200);
-            ok("baritone_cancel", "{}");
+        check("jobs gather, craft and smelt, and say what came of it", () -> {
+            give("iron_axe", 1);
+            command("fill 6 -60 2 6 -58 2 oak_log");
+            command("fill 9 -60 -3 9 -59 -3 oak_log");
+            JsonObject logs = ok("unionclef_command", "{\"command\":\"@get oak_log 4\"}");
+            expect(logs.toString(), logs.getAsJsonObject("gained").get("minecraft:oak_log").getAsInt() >= 4);
+            JsonObject pickaxe = ok("unionclef_command", "{\"command\":\"get wooden_pickaxe\"}");
+            expect(pickaxe.toString(), count("wooden_pickaxe") == 1);
+            expectError("unionclef_command", "{\"command\":\"@get nosuchthing\"}", "nosuchthing");
+            expectError("unionclef_command", "{\"command\":\"@dance\"}", "dance");
         });
 
-        check("baritone_explore starts and stops", () -> {
-            ok("baritone_explore", "{\"waitSeconds\":3}");
+        check("a job smelts iron", () -> {
+            give("furnace", 1);
+            give("raw_iron", 2);
+            give("coal", 2);
+            give("iron_pickaxe", 1);
+            JsonObject out = ok("unionclef_command", "{\"command\":\"@get iron_ingot 2\"}");
+            expect(out.toString(), count("iron_ingot") == 2);
+        });
+
+        check("a long job goes on after the answer, reports progress, and its end is an event", () -> {
+            long before = ok("get_recent_events", "{}").get("lastSeq").getAsLong();
+            JsonObject out = ok("unionclef_command", "{\"command\":\"@goto 40 0\",\"waitSeconds\":1}");
+            expect(out.toString(), out.get("status").getAsString().equals("running") && out.has("unionclef"));
+            JsonObject status = ok("unionclef_status", "{}");
+            expect(status.toString(), !status.getAsJsonObject("unionclef").getAsJsonArray("tasks").isEmpty());
+            JsonObject end = ok("get_recent_events", "{\"since\":" + before + ",\"types\":\"task\",\"waitSeconds\":40}");
+            expect(end.toString(), end.toString().contains("@goto 40 0") && end.toString().contains("finished"));
+        });
+
+        check("hunger does not make it leave a job to look for food", () -> {
+            onServer(p -> {
+                p.getFoodData().setFoodLevel(3);
+                return null;
+            });
+            command("summon cow -8 -60 0");
+            JsonObject out = ok("unionclef_command", "{\"command\":\"@goto 20 0\"}");
+            expect(out.toString(), distanceTo(20.5, GROUND, 0.5) < 2 && mobs("cow") == 1);
+        });
+
+        check("attack_entity fights the one it was told to", () -> {
+            give("iron_sword", 1);
+            command("summon pig 8 -60 3");
+            command("summon cow 6 -60 -3");
+            JsonObject out = ok("attack_entity", "{\"entityType\":\"pig\"}");
+            expect(out.toString(), out.get("defeated").getAsBoolean() && mobs("pig") == 0 && mobs("cow") == 1);
+            expectError("attack_entity", "{\"entityType\":\"player\"}", "No matching");
+        });
+    }
+
+    private void safety() {
+        check("UnionClef's open doors stay shut, also after it reloads its settings", () -> {
+            for (int round = 0; round < 2; round++) {
+                expect(UnionClefState.unsafe(), UnionClefState.unsafe().isEmpty());
+                for (int port : new int[]{25333, 25334, UnionClefState.mcpPort()}) expect("something listens on " + port, !isOpen(port));
+                ok("unionclef_command", "{\"command\":\"@reload_settings\"}");
+                context.waitTicks(40);
+            }
+        });
+    }
+
+    /** The AI is thinking: no tool runs, but the player must live. */
+    private void guard() {
+        check("guard: a zombie from behind", () -> {
+            command("item replace entity " + me + " inventory.5 with iron_sword");
+            command("tp " + me + " 0.5 -60 0.5 180 0");
+            ok("get_server_status", "{}");
+            zombie(0, 6);
+            waitUntil("kills the zombie", () -> mobs("zombie") == 0, 400);
+            expect("health " + health(), health() > 10);
+            context.waitTicks(20);
+            Vec3 after = onServer(ServerPlayer::position);
             context.waitTicks(40);
-            expect("moved", onServer(ServerPlayer::position).distanceTo(new Vec3(0.5, GROUND, 0.5)) > 1);
-            ok("stop_player_control", "{}");
+            expect("runs on after the fight", onServer(ServerPlayer::position).distanceTo(after) < 1);
         });
+
+        check("guard: three zombies", () -> {
+            give("stone_sword", 1);
+            give("bread", 5);
+            ok("get_server_status", "{}");
+            for (int x : new int[]{-6, 0, 6}) zombie(x, 8);
+            waitUntil("kills the zombies", () -> {
+                expect("died", onServer(ServerPlayer::isAlive));
+                return mobs("zombie") == 0;
+            }, 1200);
+        });
+
+        check("guard: an archer", () -> {
+            give("iron_sword", 1);
+            ok("get_server_status", "{}");
+            command("summon skeleton 0 -60 12 {equipment:{mainhand:{id:\"minecraft:bow\"},head:{id:\"minecraft:iron_helmet\"}}}");
+            waitUntil("kills the skeleton", () -> mobs("skeleton") == 0, 800);
+            expect("health " + health(), health() > 4);
+        });
+
+        check("guard: a creeper", () -> {
+            give("iron_sword", 1);
+            ok("get_server_status", "{}");
+            command("summon creeper 0 -60 7");
+            for (int i = 0; i < 60; i++) { // UnionClef may also just keep away from it
+                watch();
+                context.waitTicks(5);
+                expect("health " + health(), health() > 6);
+            }
+        });
+
+        check("guard: weak, unarmed and hungry", () -> {
+            give("cooked_beef", 8);
+            ok("get_server_status", "{}");
+            onServer(p -> {
+                p.setHealth(6);
+                p.getFoodData().setFoodLevel(12);
+                return null;
+            });
+            zombie(0, 3);
+            for (int i = 0; i < 60; i++) {
+                watch();
+                context.waitTicks(5);
+                expect("died", onServer(ServerPlayer::isAlive));
+            }
+            expect("did not eat", count("cooked_beef") < 8);
+        });
+
+        check("guard: lava", () -> {
+            ok("get_server_status", "{}");
+            command("effect give " + me + " fire_resistance 60 0 true");
+            command("fill -1 -61 -1 1 -61 1 lava");
+            command("tp " + me + " 0.5 -61 0.5");
+            waitUntil("leaves the lava", () -> !onServer(p -> p.isInLava()), 200);
+        });
+
+        check("guard: ends by itself, on a stop, and when the player takes the keys", () -> {
+            ok("get_server_status", "{}");
+            context.waitTicks(20);
+            expect("does not stand by", UnionClefState.isActive());
+            context.waitTicks(610);
+            expect("still stands by after 30 seconds", !UnionClefState.isActive());
+
+            ok("get_server_status", "{}");
+            context.waitTicks(20);
+            ok("stop_player_control", "{}");
+            context.waitTicks(20);
+            expect("stands by after a stop", !UnionClefState.isActive());
+
+            ok("get_server_status", "{}");
+            context.waitTicks(20);
+            context.getInput().holdKeyFor(options -> options.keyUp, 15);
+            context.waitTicks(5);
+            expect("steers against the player", !UnionClefState.isActive());
+        });
+    }
+
+    private void interruptions() {
+        check("an attack ends a walk at once, and the answer says who it was", () -> {
+            JsonObject walk = attackedDuring("walk_to", "{\"x\":0.5,\"z\":60.5,\"maxSeconds\":40}", 2);
+            JsonObject attacker = walk.getAsJsonObject("attacker");
+            expect(walk.toString(), walk.get("interrupted").getAsString().equals("under_attack") && !walk.get("arrived").getAsBoolean()
+                    && attacker.get("type").getAsString().equals("minecraft:zombie") && attacker.has("x"));
+            JsonObject urgent = walk.getAsJsonObject("urgentAlerts");
+            expect(urgent.toString(), urgent.get("food").getAsInt() == 20 && urgent.toString().contains("damaged"));
+        });
+
+        check("an attack during a job is told at once, but the job goes on", () -> {
+            context.waitTicks(300); // for the last attack to be old news
+            JsonObject job = attackedDuring("unionclef_command", "{\"command\":\"@goto 0 60\"}", 2);
+            expect(job.toString(), job.get("interrupted").getAsString().equals("under_attack") && job.get("status").getAsString().equals("running"));
+            waitUntil("arrives anyway", () -> distanceTo(0.5, GROUND, 60.5) < 3, 700);
+        });
+
+        check("danger between two calls comes with the next answer, once", () -> {
+            ok("get_server_status", "{}");
+            attack(3);
+            context.waitTicks(25);
+            JsonObject next = ok("get_server_status", "{}");
+            expect(next.toString(), next.getAsJsonObject("urgentAlerts").toString().contains("minecraft:zombie") && !next.has("interrupted"));
+            JsonObject after = ok("get_server_status", "{}");
+            expect(after.toString(), !after.has("urgentAlerts") || !after.getAsJsonObject("urgentAlerts").toString().contains("damaged"));
+        });
+    }
+
+    private void eatByHand() {
+        command("clear " + me);
+        give("bread", 3);
+        ok("select_hotbar_slot", "{\"item\":\"bread\"}");
+        onServer(p -> {
+            p.getFoodData().setFoodLevel(16); // not hungry enough for UnionClef to eat by itself
+            p.getFoodData().setSaturation(0);
+            return null;
+        });
+        JsonObject out = ok("use_item", "{\"holdTicks\":40}");
+        expect(out.toString(), count("bread") == 2);
+    }
+
+    private boolean terminalOpen() {
+        return context.computeOnClient(client -> client.gui.screen() instanceof AgyTerminalScreen);
+    }
+
+    private void expectTerminal(String when) {
+        expect("the terminal closed " + when, terminalOpen());
+    }
+
+    private static boolean isOpen(int port) {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private float health() {
+        return onServer(ServerPlayer::getHealth);
+    }
+
+    private void zombie(int x, int z) {
+        command("summon zombie " + x + " -60 " + z + " {equipment:{head:{id:\"minecraft:iron_helmet\"}}}");
+    }
+
+    /** Hurts the player in the name of a zombie that stands still far away. */
+    private void attack(int damage) {
+        command("kill @e[type=zombie]");
+        command("execute at " + me + " run summon zombie ~14 ~ ~ {NoAI:1b,Tags:[\"far\"]}");
+        command("damage " + me + " " + damage + " minecraft:mob_attack by @e[type=zombie,tag=far,limit=1]");
+    }
+
+    /** What a tool answers if this happens while it works. */
+    private JsonObject attackedDuring(String tool, String args, int damage) {
+        CompletableFuture<Mcp.Result> work = mcp.start(tool, args);
+        context.waitTicks(40);
+        expect(tool + " is over already", !work.isDone());
+        long start = System.currentTimeMillis();
+        attack(damage);
+        JsonObject out = mcp.await(work).json();
+        long millis = System.currentTimeMillis() - start;
+        expect(tool + " answered only after " + millis + " ms", millis < 5000);
+        return out;
     }
 
     private static String terminalText() {
@@ -438,8 +617,10 @@ public class AgyClientGameTest implements FabricClientGameTest {
             context.waitTicks(20);
         }
         mcp.watcher = () -> { };
+        context.runOnClient(client -> {
+            if (client.gui.screen() != null) client.gui.screen().onClose();
+        });
         mcp.call("stop_player_control", "{}");
-        mcp.call("configure_reflexes", "{\"mode\":\"auto\"}");
         command("kill @e[type=!player]");
         for (int y : new int[]{-60, -50}) command("fill -20 " + y + " -20 20 " + (y + 9) + " 20 air");
         command("fill -20 -61 -20 20 -61 20 grass_block");

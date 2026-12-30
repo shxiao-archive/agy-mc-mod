@@ -7,35 +7,49 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ToolRegistryTest {
     /** Prompts, notes and MCP settings of players refer to these names. */
-    private static final List<String> TOOLS_OF_1_0_12 = List.of(
-            "get_server_status", "get_player_info", "get_block_at", "get_blocks_in_area", "get_nearby_entities", "set_block",
-            "fill_blocks", "build_structure", "undo_last_build", "run_command", "send_chat_message", "send_title", "teleport_player",
-            "give_item", "walk_to", "move_player", "stop_player_control", "look_at", "select_hotbar_slot", "mine_block", "use_item",
-            "attack_entity", "drop_item", "player_action", "follow_entity", "find_blocks", "eat_food", "swap_hands", "interact_entity",
-            "mount_entity", "dismount", "move_inventory_item");
-    private static final List<String> NEW_TOOLS = List.of("get_situational_state", "capture_pov", "get_recent_events", "watch_events",
-            "collect_resource", "craft_item", "smelt_item", "engage_combat", "manage_container", "configure_reflexes",
-            "baritone_goto", "baritone_mine", "baritone_explore", "baritone_farm", "baritone_command", "baritone_status", "baritone_cancel");
+    private static final Set<String> TOOLS = Set.of(
+            "get_situational_state", "capture_pov", "get_recent_events", "watch_events", "get_player_info",
+            "unionclef_command", "unionclef_status", "mine_block", "attack_entity",
+            "walk_to", "move_player", "stop_player_control", "look_at", "teleport_player", "mount_entity", "dismount", "use_item", "interact_entity",
+            "manage_container", "select_hotbar_slot", "move_inventory_item", "swap_hands", "drop_item",
+            "get_server_status", "get_block_at", "get_blocks_in_area", "get_nearby_entities", "find_blocks", "set_block",
+            "run_command", "send_chat_message", "send_title", "give_item");
 
-    private final MinecraftMcpTools tools = new MinecraftMcpTools(new ToolEnv(null, new AgyConfig(), null, null, null));
+    private final MinecraftMcpTools tools = new MinecraftMcpTools(new ToolEnv(null, new AgyConfig(), null, null, null, null));
 
     @Test
-    void offersEveryOldAndNewTool() {
+    void offersExactlyTheDocumentedTools() {
         Set<String> names = new HashSet<>();
         for (JsonElement tool : tools.listTools()) {
             names.add(tool.getAsJsonObject().get("name").getAsString());
         }
-        assertTrue(names.containsAll(TOOLS_OF_1_0_12), "missing: " + missing(TOOLS_OF_1_0_12, names));
-        assertTrue(names.containsAll(NEW_TOOLS), "missing: " + missing(NEW_TOOLS, names));
+        assertEquals(new TreeSet<>(TOOLS), new TreeSet<>(names));
         assertEquals(tools.size(), names.size());
+        assertTrue(names.containsAll(CallGuard.INTERRUPTIBLE), CallGuard.INTERRUPTIBLE.toString());
+    }
+
+    /** They tell the model which tools to use, so a tool that is gone must not stay in them. */
+    @Test
+    void ruleTextsNameNoToolThatIsGone() throws Exception {
+        for (String file : List.of("scripts/agy-mc-bridge.py", "src/main/java/com/agy/mc/session/AgySessionManager.java",
+                "src/main/java/com/agy/mc/mcp/MinecraftMcpServer.java")) {
+            String text = Files.readString(Path.of(file));
+            for (String gone : List.of("collect_resource", "craft_item", "smelt_item", "engage_combat", "eat_food", "player_action", "follow_entity",
+                    "configure_reflexes", "fill_blocks", "build_structure", "undo_last_build", "baritone_")) {
+                assertFalse(text.contains(gone), file + " still mentions " + gone);
+            }
+        }
     }
 
     @Test
@@ -76,11 +90,5 @@ class ToolRegistryTest {
     @Test
     void anUnknownToolIsAnErrorAndNotACrash() {
         assertTrue(tools.callTool("launch_rockets", new JsonObject(), null).isError());
-    }
-
-    private static Set<String> missing(List<String> wanted, Set<String> names) {
-        Set<String> missing = new HashSet<>(wanted);
-        missing.removeAll(names);
-        return missing;
     }
 }

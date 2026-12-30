@@ -1,6 +1,5 @@
 package com.agy.mc.mcp.tools;
 
-import com.agy.mc.game.ItemChoice;
 import com.agy.mc.mcp.McpTool;
 import com.agy.mc.mcp.ToolCallResult;
 import com.google.gson.JsonObject;
@@ -21,6 +20,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +32,9 @@ import java.util.stream.Collectors;
 
 public final class InventoryTools extends ToolSet {
     /** Never sent to a client: the game numbers the menus that players open from 1 to 100. */
-    static final int MENU_ID = 101;
+    private static final int MENU_ID = 101;
+    /** Hotbar and main inventory, without armor and offhand. */
+    private static final int MAIN_SLOTS = 36;
 
     private final NavigationTools navigation;
 
@@ -103,7 +105,7 @@ public final class InventoryTools extends ToolSet {
         if (!Set.of("inspect", "deposit", "withdraw").contains(action)) {
             return ToolCallResult.error("Unsupported action: " + action + " (use inspect, deposit or withdraw)");
         }
-        String player = navigation.playerName(args);
+        String player = playerName(args);
         BlockPos pos = args.has("x") && args.has("y") && args.has("z")
                 ? new BlockPos(reqInt(args, "x"), reqInt(args, "y"), reqInt(args, "z"))
                 : runOnServer(() -> {
@@ -114,7 +116,7 @@ public final class InventoryTools extends ToolSet {
                     });
                 });
         if (pos == null) return ToolCallResult.error("No storage container found within 24 blocks.");
-        navigation.approachBlock(player, pos, 48, 20);
+        navigation.approach(player, Vec3.atBottomCenterOf(pos), 4.5, 3);
         return runOnServer(() -> useContainer(requirePlayer(player), pos, action, optStrings(args, "items"),
                 Math.max(0, optInt(args, "count", Integer.MAX_VALUE))));
     }
@@ -128,7 +130,7 @@ public final class InventoryTools extends ToolSet {
         try {
             List<Slot> container = menu.slots.stream().filter(slot -> slot.container != inv).toList();
             List<Slot> own = menu.slots.stream().filter(slot -> slot.container == inv
-                    && (!items.isEmpty() || slot.getContainerSlot() >= 9) && slot.getContainerSlot() < ItemChoice.SLOTS).toList();
+                    && (!items.isEmpty() || slot.getContainerSlot() >= 9) && slot.getContainerSlot() < MAIN_SLOTS).toList();
             Set<String> wanted = items.stream().map(ToolSet::withNamespace).collect(Collectors.toSet());
             if (!action.equals("inspect")) {
                 for (Slot from : action.equals("deposit") ? own : container) {
@@ -156,7 +158,7 @@ public final class InventoryTools extends ToolSet {
     }
 
     /** The menu of a block in reach. Close it with removed(). */
-    static AbstractContainerMenu openMenu(ServerPlayer player, BlockPos pos) {
+    private static AbstractContainerMenu openMenu(ServerPlayer player, BlockPos pos) {
         BlockState state = player.level().getBlockState(pos);
         String name = BuiltInRegistries.BLOCK.getKey(state.getBlock()) + " at " + pos.toShortString();
         if (!player.isWithinBlockInteractionRange(pos, 1.5)) {
@@ -174,21 +176,6 @@ public final class InventoryTools extends ToolSet {
             throw new IllegalArgumentException("Locked: " + name + ".");
         }
         return menu;
-    }
-
-    /** Moves up to count items of a kind from the player's inventory into a slot. */
-    static int move(ServerPlayer player, String item, int count, Slot to) {
-        Inventory inv = player.getInventory();
-        int moved = 0;
-        for (int i = 0; i < ItemChoice.SLOTS && moved < count; i++) {
-            ItemStack stack = inv.getItem(i);
-            if (itemId(stack).equals(item)) {
-                int before = stack.getCount();
-                to.safeInsert(stack, count - moved);
-                moved += before - stack.getCount();
-            }
-        }
-        return moved;
     }
 
     private static int store(Slot from, List<Slot> container, int count, ServerPlayer player) {
@@ -228,7 +215,7 @@ public final class InventoryTools extends ToolSet {
         int slot = -1;
         String wanted = optString(args, "item");
         if (wanted != null && !wanted.isBlank()) {
-            for (int i = 0; i < ItemChoice.SLOTS && slot < 0; i++) { // the hotbar comes first
+            for (int i = 0; i < MAIN_SLOTS && slot < 0; i++) { // the hotbar comes first
                 if (itemId(inv.getItem(i)).equals(withNamespace(wanted))) slot = i;
             }
             if (slot < 0) {

@@ -1,15 +1,14 @@
 package com.agy.mc.mcp;
 
 import com.agy.mc.AgyTerminalMod;
-import com.agy.mc.mcp.tools.BaritoneTools;
-import com.agy.mc.mcp.tools.CombatTools;
+import com.agy.mc.agent.RunningCalls;
 import com.agy.mc.mcp.tools.CommandTools;
-import com.agy.mc.mcp.tools.CraftingTools;
+import com.agy.mc.mcp.tools.InteractionTools;
 import com.agy.mc.mcp.tools.InventoryTools;
 import com.agy.mc.mcp.tools.NavigationTools;
-import com.agy.mc.mcp.tools.SurvivalTools;
 import com.agy.mc.mcp.tools.ToolEnv;
 import com.agy.mc.mcp.tools.ToolSet;
+import com.agy.mc.mcp.tools.UnionClefTools;
 import com.agy.mc.mcp.tools.VisionTools;
 import com.agy.mc.mcp.tools.WorldTools;
 import com.google.gson.JsonArray;
@@ -22,13 +21,13 @@ import java.util.Map;
 /** Every MCP tool the mod offers, from seeing over acting to building. */
 public class MinecraftMcpTools implements MinecraftMcpServer.ToolHandler {
     private final Map<String, McpTool> tools = new LinkedHashMap<>();
+    private final CallGuard guard;
 
     public MinecraftMcpTools(ToolEnv env) {
+        guard = new CallGuard(env);
         NavigationTools navigation = new NavigationTools(env);
-        SurvivalTools survival = new SurvivalTools(env, navigation);
-        List<ToolSet> sets = List.of(new VisionTools(env), navigation, survival, new CraftingTools(env, navigation),
-                new InventoryTools(env, navigation), new CombatTools(env, navigation), new BaritoneTools(env, navigation, survival),
-                new WorldTools(env), new CommandTools(env));
+        List<ToolSet> sets = List.of(new VisionTools(env), new UnionClefTools(env), navigation, new InteractionTools(env, navigation),
+                new InventoryTools(env, navigation), new WorldTools(env), new CommandTools(env));
         for (ToolSet set : sets) {
             for (McpTool tool : set.tools()) {
                 if (tools.put(tool.name(), tool) != null) {
@@ -62,11 +61,21 @@ public class MinecraftMcpTools implements MinecraftMcpServer.ToolHandler {
             return ToolCallResult.error("Unknown tool: " + name);
         }
         try {
-            return ScopedValue.where(ServerThread.CALLER, caller).call(() -> tool.handler().apply(args));
+            return ScopedValue.where(ServerThread.CALLER, caller).call(() -> guard.around(name, args, caller, () -> run(tool, args)));
+        } catch (IllegalStateException e) {
+            return ToolCallResult.error(e.getMessage()); // the server was too busy to start
+        }
+    }
+
+    private static ToolCallResult run(McpTool tool, JsonObject args) {
+        try {
+            return tool.handler().apply(args);
+        } catch (RunningCalls.Interrupted e) {
+            return ToolCallResult.error("{\"status\":\"stopped before it was done\"}");
         } catch (IllegalArgumentException e) {
             return ToolCallResult.error(e.getMessage());
         } catch (Exception e) {
-            AgyTerminalMod.LOGGER.warn("MCP tool {} failed", name, e);
+            AgyTerminalMod.LOGGER.warn("MCP tool {} failed", tool.name(), e);
             return ToolCallResult.error("Tool execution failed: " + e.getMessage());
         }
     }
