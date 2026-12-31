@@ -13,7 +13,7 @@ public final class EventFeed {
     static final int MAX_EVENTS = 100;
     static final int MAX_ALERTS = 8;
     static final long MAX_ALERT_AGE_MS = 5 * 60_000;
-    private static final Set<String> URGENT = Set.of("damaged", "low_health", "died", "hostile_nearby");
+    private static final Set<String> URGENT = Set.of("damaged", "low_health", "died", "hostile_nearby", "player_stop");
 
     /** @param push whether /agy auto may type this into the terminal; never set for text that other players wrote */
     public record Event(long seq, long timeMillis, String type, String text, boolean push) {}

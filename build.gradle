@@ -23,10 +23,15 @@ repositories {
         }
         filter { includeGroup "smallduuude" }
     }
+    exclusiveContent {
+        forRepository { maven { url = "https://api.modrinth.com/maven" } }
+        filter { includeGroup "maven.modrinth" }
+    }
 }
 
 configurations {
     unionclef
+    worldedit
 }
 
 loom {
@@ -40,7 +45,7 @@ loom {
     }
 }
 
-// In-game tests with a real client: ./gradlew runClientGameTest [-PwithUnionClef] [-PonlyTests=regex]
+// In-game tests with a real client: ./gradlew runClientGameTest [-PwithUnionClef] [-PwithWorldEdit] [-PonlyTests=regex]
 fabricApi {
     configureTests {
         createSourceSet = true
@@ -71,6 +76,8 @@ dependencies {
     clientCompileOnly files(configurations.unionclef)
     clientCompileOnly fileTree(layout.buildDirectory.dir("unionclef")) { builtBy "unpackUnionClef" }
 
+    worldedit "maven.modrinth:worldedit:${project.worldedit_version}" // only for the game test
+
     gametestCompileOnly files(configurations.unionclef)
 
     testImplementation sourceSets.client.output
@@ -80,7 +87,8 @@ dependencies {
 }
 
 loom.runs.named("clientGameTest") {
-    if (project.hasProperty("withUnionClef")) property "fabric.addMods", configurations.unionclef.singleFile.absolutePath
+    def mods = [withUnionClef: configurations.unionclef, withWorldEdit: configurations.worldedit].findAll { project.hasProperty(it.key) }.values()
+    if (mods) property "fabric.addMods", mods.collect { it.singleFile.absolutePath }.join(File.pathSeparator)
     property "fabric.debug.disableModShuffle", "true" // UnionClef only starts with the usual order of mods
     if (project.hasProperty("onlyTests")) property "agy.test.only", project.property("onlyTests")
 }
@@ -96,6 +104,7 @@ processResources {
     filesMatching("fabric.mod.json") {
         expand "version": version
     }
+    from("scripts") { include "minecraft-playbook.md" } // the bridge reads the same file
 }
 
 tasks.withType(JavaCompile).configureEach {

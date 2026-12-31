@@ -229,7 +229,7 @@ public class MinecraftMcpServer {
                                 + "unionclef_command gathers, crafts, smelts, fights and travels by itself, walk_to and manage_container handle the details too. "
                                 + "The player defends themselves and eats while you work. "
                                 + "If a result has urgentAlerts or interrupted, the player is in danger: deal with that first. "
-                                + "capture_pov shows what the player sees. Build with WorldEdit through run_command ('//pos1 x,y,z', '//pos2 x,y,z', '//set stone', '//undo')."
+                                + "capture_pov shows what the player sees, or a build from outside. manage_waypoints and find_stored_items know places and chests from earlier sessions. Build with WorldEdit through run_command ('//pos1 x,y,z', '//pos2 x,y,z', '//set stone', '//undo')."
                                 + (caller == null ? "" : " This terminal belongs to player " + caller
                                 + "; tools act on that player when 'player' is omitted."));
 

@@ -5,6 +5,7 @@ import com.agy.mc.agent.RunningCalls;
 import com.agy.mc.mcp.tools.CommandTools;
 import com.agy.mc.mcp.tools.InteractionTools;
 import com.agy.mc.mcp.tools.InventoryTools;
+import com.agy.mc.mcp.tools.MemoryTools;
 import com.agy.mc.mcp.tools.NavigationTools;
 import com.agy.mc.mcp.tools.ToolEnv;
 import com.agy.mc.mcp.tools.ToolSet;
@@ -27,7 +28,7 @@ public class MinecraftMcpTools implements MinecraftMcpServer.ToolHandler {
         guard = new CallGuard(env);
         NavigationTools navigation = new NavigationTools(env);
         List<ToolSet> sets = List.of(new VisionTools(env), new UnionClefTools(env), navigation, new InteractionTools(env, navigation),
-                new InventoryTools(env, navigation), new WorldTools(env), new CommandTools(env));
+                new InventoryTools(env, navigation), new MemoryTools(env), new WorldTools(env), new CommandTools(env));
         for (ToolSet set : sets) {
             for (McpTool tool : set.tools()) {
                 if (tools.put(tool.name(), tool) != null) {

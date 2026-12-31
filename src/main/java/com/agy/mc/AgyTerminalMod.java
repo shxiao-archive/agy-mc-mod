@@ -5,6 +5,7 @@ import com.agy.mc.agent.ClientLink;
 import com.agy.mc.agent.EventFeed;
 import com.agy.mc.agent.GameEvents;
 import com.agy.mc.agent.RunningCalls;
+import com.agy.mc.agent.WorldMemory;
 import com.agy.mc.command.AgyCommand;
 import com.agy.mc.config.AgyConfig;
 import com.agy.mc.mcp.MinecraftMcpServer;
@@ -20,10 +21,13 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.lang.reflect.Field;
 import java.nio.file.Path;
+import java.util.Timer;
 import java.util.UUID;
 
 public class AgyTerminalMod implements ModInitializer {
@@ -99,6 +103,7 @@ public class AgyTerminalMod implements ModInitializer {
         });
 
         ServerPlayNetworking.registerGlobalReceiver(AgentPayloads.AgentResponse.TYPE, (payload, context) -> {
+            if (payload.id() == 0 && payload.json().equals(AgentPayloads.STOP_KEY)) GameEvents.onStopKey(context.player());
             ClientLink link = clientLink;
             if (link != null) link.onResponse(context.player().getUUID(), payload.id(), payload.json());
         });
@@ -136,7 +141,8 @@ public class AgyTerminalMod implements ModInitializer {
                     if (mgr != null) mgr.submitLine(player, line);
                 }
             });
-            tools = new MinecraftMcpTools(new ToolEnv(server, config, clientLink, events, notifier, CALLS));
+            tools = new MinecraftMcpTools(new ToolEnv(server, config, clientLink, events, notifier, CALLS,
+                    new WorldMemory(server.getWorldPath(LevelResource.ROOT).resolve("agy-terminal"))));
             if (config.mcpEnabled && config.loadError == null) {
                 try {
                     MinecraftMcpServer mcp = new MinecraftMcpServer(config, tools);
@@ -183,6 +189,23 @@ public class AgyTerminalMod implements ModInitializer {
             notifier = null;
             events = null;
         });
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            if (server.isDedicatedServer() && FabricLoader.getInstance().isModLoaded("worldedit")) endWorldEditTimer();
+        });
+    }
+
+    /**
+     * WorldEdit 7.4.5 starts this timer with the first schematic command and never ends it. It is no daemon, so Java would go on
+     * after the world is saved, until something kills it.
+     */
+    private static void endWorldEditTimer() {
+        try {
+            Field timer = Class.forName("com.sk89q.worldedit.command.util.FutureProgressListener").getDeclaredField("timer");
+            timer.setAccessible(true);
+            ((Timer) timer.get(null)).cancel();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            LOGGER.warn("Could not end WorldEdit's timer, the server may take longer to stop: {}", e.toString());
+        }
     }
 
     public static Path getConfigPath() {

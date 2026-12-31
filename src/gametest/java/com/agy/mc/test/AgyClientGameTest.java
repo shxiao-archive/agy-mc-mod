@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerConnection;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestDedicatedServerContext;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -131,6 +132,101 @@ public class AgyClientGameTest implements FabricClientGameTest {
             expect(shot.text(), shot.text().contains("gold_block"));
         });
 
+        check("capture_pov looks at a build from outside, and only the camera moves", () -> {
+            command("fill 8 -60 -2 12 -57 2 gold_block");
+            command("fill 8 -56 -2 12 -56 2 diamond_block");
+            expectError("capture_pov", "{\"x\":10.5,\"y\":-58,\"z\":0.5}", "only for ops");
+            command("op " + me);
+            expectError("capture_pov", "{\"x\":100,\"y\":-58,\"z\":0.5}", "Go closer");
+            expectError("capture_pov", "{\"side\":\"north\"}", "x");
+            Vec3 before = onServer(ServerPlayer::position);
+            for (String side : List.of("south_east", "north_west", "above")) {
+                Mcp.Result shot = mcp.call("capture_pov", "{\"x\":10.5,\"y\":-58,\"z\":0.5,\"distance\":14,\"side\":\"" + side + "\"}");
+                var image = picture(shot, "capture_pov_" + side + ".jpg");
+                int middle = image.getRGB(image.getWidth() / 2, image.getHeight() / 2);
+                int red = middle >> 16 & 255, blue = middle & 255;
+                expect(side + " shows " + Integer.toHexString(middle), side.equals("above") ? blue > red + 40 : red > blue + 40);
+                expect(shot.text(), shot.text().contains("outside the player") && !shot.text().contains("lookingAt"));
+            }
+            expect("moved", onServer(ServerPlayer::position).distanceTo(before) < 0.01 && onServer(ServerPlayer::getYRot) == 0);
+            expect("the camera is not back", context.computeOnClient(client -> client.options.getCameraType().isFirstPerson()
+                    && client.gameRenderer.mainCamera().position().distanceTo(client.player.getEyePosition()) < 0.1));
+            command("deop " + me);
+        });
+
+        check("capture_pov numbers what can be seen", () -> {
+            command("fill -8 -60 9 -4 -57 9 stone");
+            for (String at : List.of("0 -60 5", "3 -60 7", "-6 -60 12", "0 -60 -5")) command("summon cow " + at + " {NoAI:1b}"); // one is behind the wall, one behind the player
+            ok("look_at", "{\"yaw\":0,\"pitch\":10}");
+            context.waitTicks(20);
+            Mcp.Result shot = mcp.call("capture_pov", "{\"marks\":true}");
+            var image = picture(shot, "capture_pov_marks.jpg");
+            var marks = shot.json().getAsJsonArray("marks");
+            String nearest = onServer(p -> p.level().getEntities(p, p.getBoundingBox().inflate(5), e -> e.getZ() > 0).getFirst().getStringUUID());
+            expect(shot.text(), marks.size() == 2 && marks.get(0).getAsJsonObject().get("uuid").getAsString().equals(nearest));
+            int yellow = 0;
+            for (int x = 0; x < image.getWidth(); x++) {
+                for (int y = 0; y < image.getHeight(); y++) {
+                    int rgb = image.getRGB(x, y);
+                    if ((rgb >> 16 & 255) > 200 && (rgb >> 8 & 255) > 200 && (rgb & 255) < 90) yellow++;
+                }
+            }
+            expect("yellow pixels: " + yellow, yellow > 200);
+        });
+
+        check("waypoints and the contents of chests are remembered", () -> {
+            command("setblock 1 -60 2 chest[type=left,facing=north]");
+            command("setblock 2 -60 2 chest[type=right,facing=north]");
+            command("item replace block 1 -60 2 container.0 with diamond 5");
+            command("item replace block 2 -60 2 container.0 with diamond 2");
+            command("setblock -2 -60 1 barrel");
+            command("item replace block -2 -60 1 container.0 with iron_ingot 9");
+            for (int x : new int[]{1, 2, -2}) ok("manage_container", "{\"x\":" + x + ",\"y\":-60,\"z\":" + (x < 0 ? 1 : 2) + "}");
+            JsonObject diamonds = ok("find_stored_items", "{\"item\":\"diamond\"}");
+            expect("a double chest is one: " + diamonds, diamonds.get("totalItems").getAsInt() == 7 && diamonds.get("found").getAsInt() == 1);
+            ok("manage_container", "{\"x\":-2,\"y\":-60,\"z\":1,\"action\":\"withdraw\",\"items\":\"iron_ingot\",\"count\":4}");
+            expect("after taking some", ok("find_stored_items", "{\"item\":\"minecraft:iron_ingot\"}").get("totalItems").getAsInt() == 5);
+            command("setblock -2 -60 1 air");
+            expect("a broken barrel", ok("find_stored_items", "{\"item\":\"iron\"}").get("found").getAsInt() == 0);
+
+            ok("manage_waypoints", "{\"action\":\"save\",\"name\":\"家 Home\",\"note\":\"bed and chests\"}");
+            ok("manage_waypoints", "{\"action\":\"save\",\"name\":\"Nether portal\",\"x\":30,\"y\":-60,\"z\":40}");
+            JsonObject all = ok("manage_waypoints", "{}");
+            expect(all.toString(), all.get("found").getAsInt() == 2 && all.getAsJsonArray("waypoints").get(0).toString().contains("家 Home"));
+            expect("query", ok("manage_waypoints", "{\"query\":\"PORTAL\"}").get("found").getAsInt() == 1);
+            JsonObject moved = ok("manage_waypoints", "{\"action\":\"save\",\"name\":\"nether Portal\",\"x\":31,\"y\":-60,\"z\":40}");
+            expect(moved.toString(), moved.getAsJsonObject("replaced").get("x").getAsInt() == 30);
+            ok("manage_waypoints", "{\"action\":\"delete\",\"name\":\"nether portal\"}");
+            expectError("manage_waypoints", "{\"action\":\"delete\",\"name\":\"nether portal\"}", "家 home");
+            Path file = server.computeOnServer(s -> s.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)).resolve("agy-terminal/" + onServer(ServerPlayer::getStringUUID) + ".json");
+            expect("kept in the world folder", Files.readString(file).contains("bed and chests"));
+        });
+
+        check("a bar shows what the AI does, and the stop key ends it", () -> {
+            expect("bar before", statusBar() == null);
+            var hold = mcp.start("move_player", "{\"sneak\":true,\"durationTicks\":160}");
+            context.waitTicks(20);
+            expect("bar: " + statusBar(), statusBar() != null && statusBar().contains("按键") && statusBar().contains("F8"));
+            context.takeScreenshot("status-bar");
+            stopKeyEnds(hold);
+            context.waitTicks(2);
+            expect("sneaks on", !onServer(p -> p.isShiftKeyDown()));
+
+            for (boolean terminal : new boolean[]{false, true}) {
+                hold = mcp.start("move_player", "{\"sneak\":true,\"durationTicks\":160}");
+                context.waitTicks(20);
+                context.runOnClient(client -> client.gui.setScreen(terminal ? new AgyTerminalScreen(AgyTerminalClient.getBuffer()) : new ChatScreen("", false)));
+                context.waitTicks(5);
+                stopKeyEnds(hold);
+                expect("the screen closed", context.computeOnClient(client -> terminal ? client.gui.screen() instanceof AgyTerminalScreen : client.gui.screen() instanceof ChatScreen));
+            }
+            context.runOnClient(client -> client.gui.setScreen(null));
+
+            ok("get_server_status", "{}");
+            context.waitTicks(10);
+            expect("thinking: " + statusBar(), statusBar() != null && statusBar().contains(UNIONCLEF ? "自动保护" : "正在操作"));
+        });
+
         check("events are recorded, and pushed only when turned on", () -> {
             long before = ok("get_recent_events", "{}").get("lastSeq").getAsLong();
             CompletableFuture<Mcp.Result> waiting = mcp.start("get_recent_events", "{\"since\":" + before + ",\"types\":\"damaged\",\"waitSeconds\":20}");
@@ -231,6 +327,39 @@ public class AgyClientGameTest implements FabricClientGameTest {
         }
     }
 
+    /** Presses the stop key while a tool works. */
+    private void stopKeyEnds(CompletableFuture<Mcp.Result> work) {
+        expect("it is over already", !work.isDone());
+        context.getInput().pressKey(InputConstants.KEY_F8);
+        context.waitTicks(3);
+        expect("the bar stays: " + statusBar(), statusBar() == null);
+        Mcp.Result result = mcp.await(work);
+        expect(result.text(), result.text().contains("cancelled") && result.text().contains("player_stop"));
+        expect("guard", !context.computeOnClient(client -> com.agy.mc.client.ClientAgent.isSteering()));
+    }
+
+    /** The text of the boss bar of this mod, or null. */
+    private String statusBar() {
+        return context.computeOnClient(client -> {
+            try {
+                var overlay = client.gui.hud.getBossOverlay();
+                var events = overlay.getClass().getDeclaredField("events");
+                events.setAccessible(true);
+                for (Object bar : ((java.util.Map<?, ?>) events.get(overlay)).values()) return ((net.minecraft.world.BossEvent) bar).getName().getString();
+                return null;
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
+    private static java.awt.image.BufferedImage picture(Mcp.Result shot, String file) throws IOException {
+        expect(shot.text(), !shot.isError() && shot.imageBase64() != null);
+        byte[] jpeg = Base64.getDecoder().decode(shot.imageBase64());
+        Files.write(Path.of(file), jpeg);
+        return javax.imageio.ImageIO.read(new ByteArrayInputStream(jpeg));
+    }
+
     private void withoutUnionClef() {
         check("what needs UnionClef says how to get it", () -> {
             for (String call : List.of("walk_to {\"x\":8.5,\"z\":0.5}", "unionclef_command {\"command\":\"@get oak_log\"}", "unionclef_status {}")) {
@@ -259,6 +388,7 @@ public class AgyClientGameTest implements FabricClientGameTest {
             JsonObject undo = ok("run_command", "{\"command\":\"//undo\"}");
             expect(undo.toString(), !undo.getAsJsonArray("output").isEmpty());
             expectBlock(6, GROUND, 6, "chest");
+            command("tp " + me + " 4.5 -60 4.5"); // walking there needs UnionClef
             expect("contents", ok("manage_container", "{\"x\":6,\"y\":-60,\"z\":6}").toString().contains("\"minecraft:diamond\":5"));
 
             ok("run_command", "{\"command\":\"//limit 20\"}");
@@ -268,6 +398,29 @@ public class AgyClientGameTest implements FabricClientGameTest {
             command("deop " + me);
             mcp.call("run_command", "{\"command\":\"//set stone\"}");
             expectBlock(5, GROUND, 5, "air"); // the AI may not do more with WorldEdit than its player
+        });
+
+        check("a schematic is saved, listed, loaded, turned and pasted where the playbook says", () -> {
+            command("op " + me);
+            command("fill 5 -60 7 8 -59 7 gold_block");
+            command("setblock 5 -58 7 diamond_block");
+            for (String line : List.of("//pos1 5,-60,7", "//pos2 8,-58,7", "//copy", "//schem save -f agytest")) ok("run_command", "{\"command\":\"" + line + "\"}");
+            JsonObject list = ok("list_schematics", "{\"query\":\"AGYTEST\"}");
+            expect(list.toString(), list.get("worldEdit").getAsBoolean() && list.toString().contains("\"sizeX\":4,\"sizeY\":3,\"sizeZ\":1"));
+            ok("run_command", "{\"command\":\"/clearclipboard\"}");
+            JsonObject load = ok("run_command", "{\"command\":\"//schem load agytest.schem\"}");
+            expect("waits for the answer: " + load, load.toString().contains("loaded"));
+            ok("run_command", "{\"command\":\"//rotate 90\"}");
+            ok("run_command", "{\"command\":\"//paste -n\"}");
+            JsonObject size = ok("run_command", "{\"command\":\"//size\"}");
+            expect(size.toString(), size.toString().contains("(-7, -60, 5)") && size.toString().contains("(-7, -58, 8)"));
+            expectBlock(-7, GROUND, 5, "air");
+            ok("run_command", "{\"command\":\"//paste -a\"}");
+            for (int z = 5; z <= 8; z++) expectBlock(-7, GROUND, z, "gold_block");
+            expectBlock(-7, GROUND + 2, 5, "diamond_block");
+            expectError("run_command", "{\"command\":\"//schem load nosuchfile\"}", "schematic filename");
+            ok("run_command", "{\"command\":\"//schem delete agytest.schem\"}");
+            command("deop " + me);
         });
     }
 
@@ -312,6 +465,19 @@ public class AgyClientGameTest implements FabricClientGameTest {
             context.waitTicks(20);
             expect("moved before the stop: " + stopped, stopped.x > 2 && stopped.x < 50);
             expect("still moving", onServer(ServerPlayer::position).distanceTo(stopped) < 0.1);
+            expect("UnionClef is still busy", !UnionClefState.isActive());
+        });
+
+        check("the stop key ends a job of UnionClef and the protection", () -> {
+            var job = mcp.start("unionclef_command", "{\"command\":\"@goto 60 0\"}");
+            context.waitTicks(60);
+            expect("bar: " + statusBar(), statusBar() != null && statusBar().contains("@goto 60 0"));
+            context.takeScreenshot("status-bar-job");
+            stopKeyEnds(job);
+            context.waitTicks(20);
+            Vec3 stopped = onServer(ServerPlayer::position);
+            context.waitTicks(40);
+            expect("walks on", stopped.x > 2 && onServer(ServerPlayer::position).distanceTo(stopped) < 0.1);
             expect("UnionClef is still busy", !UnionClefState.isActive());
         });
     }

@@ -38,6 +38,10 @@ final class AiLease {
         if (left > 0) left = defending ? Math.max(left - 1, AFTER_FIGHT_TICKS) : left - 1;
     }
 
+    int left() {
+        return left;
+    }
+
     boolean isActive() {
         return left > 0 && !humanPlays();
     }

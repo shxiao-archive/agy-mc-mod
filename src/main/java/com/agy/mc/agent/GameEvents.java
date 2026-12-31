@@ -99,6 +99,13 @@ public final class GameEvents {
         }
     }
 
+    /** Comes with the next tool answer, because an agent that only sees its walk end would start the next one. */
+    public static void onStopKey(ServerPlayer player) {
+        if (isWatched(player)) {
+            add(player, "player_stop", "The player pressed the stop key. Do nothing more with their character until they ask for it.", false);
+        }
+    }
+
     public static void forget(UUID player) {
         WATCHES.remove(player);
     }

@@ -43,6 +43,7 @@ public class AgyTerminalClient implements ClientModInitializer {
         );
 
         ClientTickEvents.START_CLIENT_TICK.register(ClientAgent::tick);
+        ClientAgent.registerStopKey();
         UnionClefLink.exitAfter(Thread.currentThread());
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {

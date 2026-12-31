@@ -44,6 +44,7 @@ public final class UnionClef {
     private Object closedGateway;
     private boolean guarding;
     private int settle;
+    private boolean overlayHidden;
 
     UnionClef() {
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
@@ -158,6 +159,22 @@ public final class UnionClef {
         out.add("tasks", tasks);
         out.add("lastMessages", messagesSince(messageCount - 5));
         return out;
+    }
+
+    /** The job and the step it is at, in few words. Empty without a job. */
+    public String summary() {
+        TaskChain chain = isWorking() ? mod.getTaskRunner().getCurrentTaskChain() : null;
+        if (chain == null || chain.getTasks().isEmpty()) return "";
+        String job = chain.getTasks().getFirst().toString().trim();
+        String step = chain.getTasks().getLast().toString().trim();
+        return job.equals(step) ? job : job + " > " + step;
+    }
+
+    /** Its list of tasks in the corner reaches into the status bar, which shows the same in short. */
+    public void hideOverlay(boolean hide) {
+        if (!mod.isInitialized() || hide == overlayHidden || hide && !mod.getModSettings().shouldShowTaskChain()) return;
+        mod.getModSettings().setShowTaskChains(!hide);
+        overlayHidden = hide;
     }
 
     private static String cut(String text) {

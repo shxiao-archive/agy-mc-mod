@@ -38,7 +38,7 @@ public final class CommandTools extends ToolSet {
                 "run_command",
                 "Execute any Minecraft server command (e.g. 'time set day', 'weather clear', 'summon minecraft:pig ~ ~ ~') and return its output. Reports an error when the command fails. "
                         + "WorldEdit is the way to build more than a few blocks: '//pos1 x,y,z', '//pos2 x,y,z', then for example '//set stone', '//walls oak_planks', '//replace dirt grass_block', "
-                        + "'//copy', '//paste', '//cyl', '//sphere'. '//undo' takes the last one back, including chest contents. Its limit per edit protects the world.",
+                        + "'//copy', '//paste', '//cyl', '//sphere', '//schem load <name>' (see list_schematics). '//undo' takes the last one back, including chest contents. Its limit per edit protects the world.",
                 schema(Map.of(
                         "command", prop("string", "Minecraft command (with or without leading '/')"),
                         "asPlayer", prop("string", "Online player to run the command as, at their position. Omit to run it as the server console, or for WorldEdit commands (//...) as the player who owns this terminal.")
@@ -84,6 +84,8 @@ public final class CommandTools extends ToolSet {
 
     /** Some WorldEdit commands work on another thread, so their answer comes later. */
     private static final int LATE_ANSWER_MILLIS = 500;
+    /** Schematics always answer, and a paste before the end of a load would build the old clipboard. */
+    private static final int SCHEMATIC_MILLIS = 30_000;
 
     private ToolCallResult runCommand(String command, String asPlayer) {
         if (!config.allowRunCommand) {
@@ -111,7 +113,10 @@ public final class CommandTools extends ToolSet {
             if (worldEdit && isRed(message)) refused.set(true);
         })) {
             succeeded = runOnServer(() -> perform(line, player, output));
-            if (byPlayer && succeeded && output.isEmpty()) sleep(LATE_ANSWER_MILLIS);
+            if (byPlayer && succeeded) {
+                long deadline = System.currentTimeMillis() + (line.matches("/schem(atic)?\\b.*") ? SCHEMATIC_MILLIS : LATE_ANSWER_MILLIS);
+                while (isUnanswered(List.copyOf(output)) && System.currentTimeMillis() < deadline && sleep(50)) ;
+            }
         }
         JsonObject out = new JsonObject();
         out.addProperty("success", succeeded && !refused.get());
@@ -120,6 +125,11 @@ public final class CommandTools extends ToolSet {
         List.copyOf(output).forEach(lines::add);
         out.add("output", lines);
         return succeeded && !refused.get() ? ToolCallResult.json(out) : ToolCallResult.errorJson(out);
+    }
+
+    /** WorldEdit says "(Please wait... loading schematic.)" before the real answer. */
+    static boolean isUnanswered(List<String> output) {
+        return output.stream().allMatch(text -> text.startsWith("(Please wait"));
     }
 
     private boolean perform(String line, UUID player, List<String> output) {

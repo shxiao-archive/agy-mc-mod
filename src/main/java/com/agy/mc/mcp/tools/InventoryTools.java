@@ -48,7 +48,7 @@ public final class InventoryTools extends ToolSet {
         List<McpTool> tools = new ArrayList<>();
         tools.add(new McpTool(
                 "manage_container",
-                "Look into, store in or take from a chest, barrel, shulker box, ender chest, hopper, furnace or similar. Walks to it first if needed.",
+                "Look into, store in or take from a chest, barrel, shulker box, ender chest, hopper, furnace or similar. Walks to it first if needed. find_stored_items remembers what was inside.",
                 schema(Map.of(
                         "player", prop("string", PLAYER_DESC),
                         "action", prop("string", "inspect (default), deposit or withdraw"),
@@ -122,7 +122,7 @@ public final class InventoryTools extends ToolSet {
     }
 
     /** Works on the game's own menu for the block, so locks, loot tables and slot rules count as if the player had opened it. */
-    private static ToolCallResult useContainer(ServerPlayer player, BlockPos pos, String action, List<String> items, int count) {
+    private ToolCallResult useContainer(ServerPlayer player, BlockPos pos, String action, List<String> items, int count) {
         Inventory inv = player.getInventory();
         AbstractContainerMenu menu = openMenu(player, pos);
         Map<String, Integer> moved = new TreeMap<>();
@@ -146,7 +146,9 @@ public final class InventoryTools extends ToolSet {
             Map<String, Integer> contents = new TreeMap<>();
             container.stream().filter(Slot::hasItem).forEach(slot -> contents.merge(itemId(slot.getItem()), slot.getItem().getCount(), Integer::sum));
             out.add("contents", toJson(contents));
-            out.addProperty("freeSlots", container.stream().filter(slot -> !slot.hasItem()).count());
+            long freeSlots = container.stream().filter(slot -> !slot.hasItem()).count();
+            out.addProperty("freeSlots", freeSlots);
+            MemoryTools.remember(env, player, pos, contents, freeSlots);
         } finally {
             menu.removed(player);
         }

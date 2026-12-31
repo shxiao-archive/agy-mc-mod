@@ -3,6 +3,7 @@
   "package": "com.agy.mc.client.mixin",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "CameraMixin",
     "ClientPacketListenerMixin",
     "GameRendererMixin",
     "MinecraftMixin"

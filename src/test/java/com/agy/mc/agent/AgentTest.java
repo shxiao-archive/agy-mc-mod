@@ -109,6 +109,8 @@ class AgentTest {
         for (int i = 0; i < 20; i++) feed.add(alice, "damaged", "hit " + i, true);
         assertEquals(EventFeed.MAX_ALERTS, feed.takeAlerts(alice).size());
         assertEquals("not alice", feed.takeAlerts(bob).getFirst().text());
+        feed.add(alice, "player_stop", "stop", false);
+        assertEquals("stop", feed.takeAlerts(alice).getFirst().text());
     }
 
     @Test

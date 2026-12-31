@@ -4,9 +4,16 @@ import com.agy.mc.mcp.McpTool;
 import com.agy.mc.mcp.ToolCallResult;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.ShortTag;
+import net.minecraft.nbt.visitors.CollectFields;
+import net.minecraft.nbt.visitors.FieldSelector;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -15,11 +22,15 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 public final class WorldTools extends ToolSet {
     public WorldTools(ToolEnv env) {
@@ -100,6 +111,12 @@ public final class WorldTools extends ToolSet {
                         "dimension", prop("string", "Optional dimension ID")
                 ), List.of("x", "y", "z", "block")),
                 args -> runOnServer(() -> toolSetBlock(args))
+        ));
+        tools.add(new McpTool(
+                "list_schematics",
+                "WorldEdit schematics on this server that can be built, with their size in blocks. Then use run_command: '//schem load <name>' with the ending of the name, '//rotate 90', '//paste -n' to select where it would go, '//paste -a' to build it.",
+                schema(Map.of("query", prop("string", "Only names with this text")), List.of()),
+                this::toolListSchematics
         ));
         return tools;
     }
@@ -342,6 +359,47 @@ public final class WorldTools extends ToolSet {
         out.addProperty("totalMatches", matches.size());
         out.add("blocks", arr);
         return ToolCallResult.json(out);
+    }
+
+    private ToolCallResult toolListSchematics(JsonObject args) {
+        // shortcut: WorldEdit's default folder, read schematic-save-dir from worldedit.properties if a server changes it
+        Path folder = FabricLoader.getInstance().getConfigDir().resolve("worldedit").resolve("schematics");
+        String query = optString(args, "query") == null ? "" : optString(args, "query").trim().toLowerCase();
+        JsonArray list = new JsonArray();
+        if (Files.isDirectory(folder)) {
+            try (Stream<Path> files = Files.walk(folder)) {
+                files.filter(Files::isRegularFile).sorted().forEach(file -> {
+                    String name = folder.relativize(file).toString().replace('\\', '/');
+                    if (list.size() < 100 && name.toLowerCase().contains(query)) list.add(describeSchematic(name, file));
+                });
+            } catch (IOException e) {
+                return ToolCallResult.error("Could not read " + folder + ": " + e.getMessage());
+            }
+        }
+        JsonObject out = new JsonObject();
+        out.addProperty("folder", folder.toString());
+        out.addProperty("worldEdit", FabricLoader.getInstance().isModLoaded("worldedit"));
+        out.add("schematics", list);
+        return ToolCallResult.json(out);
+    }
+
+    /** Reads only the size, and leaves the blocks to WorldEdit. */
+    static JsonObject describeSchematic(String name, Path file) {
+        JsonObject out = new JsonObject();
+        out.addProperty("name", name);
+        try {
+            CollectFields fields = new CollectFields(Stream.of("Width", "Height", "Length").flatMap(side -> Stream.of(
+                    new FieldSelector(ShortTag.TYPE, side), new FieldSelector("Schematic", ShortTag.TYPE, side))).toArray(FieldSelector[]::new));
+            NbtIo.parseCompressed(file, fields, NbtAccounter.unlimitedHeap());
+            CompoundTag root = (CompoundTag) fields.getResult();
+            CompoundTag size = root.getCompound("Schematic").orElse(root); // since version 3 everything is one level deeper
+            out.addProperty("sizeX", size.getShort("Width").orElseThrow() & 0xFFFF);
+            out.addProperty("sizeY", size.getShort("Height").orElseThrow() & 0xFFFF);
+            out.addProperty("sizeZ", size.getShort("Length").orElseThrow() & 0xFFFF);
+        } catch (IOException | RuntimeException e) {
+            out.addProperty("size", "unknown, this may not be a schematic");
+        }
+        return out;
     }
 
     private ToolCallResult toolSetBlock(JsonObject args) {

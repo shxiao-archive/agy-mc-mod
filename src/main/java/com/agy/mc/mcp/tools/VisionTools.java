@@ -13,6 +13,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.Permissions;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.Entity;
@@ -28,10 +29,13 @@ import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -55,9 +59,16 @@ public final class VisionTools extends ToolSet {
         ));
         tools.add(new McpTool(
                 "capture_pov",
-                "See through the player's eyes: returns a picture of the current first-person view with position and what the crosshair points at. Use it to judge how something looks; for facts the other tools are faster.",
+                "Returns a picture: what the player sees right now, or with x, y and z a view of that place from outside and slightly above, to check a build. "
+                        + "The outside view moves only the camera, for less than a second, and is for ops, creative and spectator mode. For facts the other tools are faster.",
                 schema(Map.of(
                         "player", prop("string", PLAYER_DESC),
+                        "x", prop("number", "Look at this place from outside: X of its middle, at most " + MAX_VIEW_RANGE + " blocks from the player"),
+                        "y", prop("number", "Y of its middle"),
+                        "z", prop("number", "Z of its middle"),
+                        "side", prop("string", "Where the camera is: " + String.join(", ", SIDES.keySet()) + " (default south_east)"),
+                        "distance", prop("number", "Blocks from the camera to the place (default 16, 3 to 48). Take about twice the size of the build."),
+                        "marks", prop("boolean", "Number the visible mobs, players and vehicles in the picture and list them with uuid (default false)"),
                         "maxWidth", prop("integer", "Longest side in pixels (default 768, 128 to 1280)")
                 ), List.of()),
                 this::toolCapturePov
@@ -68,7 +79,7 @@ public final class VisionTools extends ToolSet {
                 schema(Map.of(
                         "player", prop("string", PLAYER_DESC),
                         "since", prop("integer", "Only events after this seq (default 0: all that are kept, up to 100)"),
-                        "types", prop("string", "Only these types, separated by commas: task, damaged, low_health, died, hostile_nearby, owner_message, chat_mention"),
+                        "types", prop("string", "Only these types, separated by commas: task, damaged, low_health, died, hostile_nearby, player_stop, owner_message, chat_mention"),
                         "waitSeconds", prop("number", "If there is nothing new, wait this long for the next event (default 0, max " + MAX_WAIT_SECONDS + ")")
                 ), List.of()),
                 this::toolRecentEvents
@@ -94,6 +105,30 @@ public final class VisionTools extends ToolSet {
     }
 
     private static final int VIEW_RANGE = 24;
+    /** The player's game only knows the chunks around them. */
+    private static final int MAX_VIEW_RANGE = 64;
+    /** Directions from the place to the camera, seen from above. */
+    private static final Map<String, Vec3> SIDES = new LinkedHashMap<>();
+
+    static {
+        SIDES.put("north", new Vec3(0, 0, -1));
+        SIDES.put("north_east", new Vec3(1, 0, -1));
+        SIDES.put("east", new Vec3(1, 0, 0));
+        SIDES.put("south_east", new Vec3(1, 0, 1));
+        SIDES.put("south", new Vec3(0, 0, 1));
+        SIDES.put("south_west", new Vec3(-1, 0, 1));
+        SIDES.put("west", new Vec3(-1, 0, 0));
+        SIDES.put("north_west", new Vec3(-1, 0, -1));
+        SIDES.put("above", Vec3.ZERO);
+    }
+
+    /** Looks down at 30 degrees, and almost straight down from above, where the picture still needs an upper side: north. */
+    static Vec3 cameraFor(Vec3 place, String side, double distance) {
+        Vec3 direction = SIDES.get(side.trim().toLowerCase(Locale.ROOT).replaceAll("[ -]", "_"));
+        if (direction == null) throw new IllegalArgumentException("Unknown side: " + side + " (use " + String.join(", ", SIDES.keySet()) + ")");
+        Vec3 offset = direction == Vec3.ZERO ? new Vec3(0, 1, 0.01) : direction.normalize().add(0, Math.tan(Math.toRadians(30)), 0);
+        return place.add(offset.normalize().scale(distance));
+    }
 
     private ToolCallResult toolSituationalState(JsonObject args) {
         String player = playerName(args);
@@ -214,11 +249,26 @@ public final class VisionTools extends ToolSet {
     private ToolCallResult toolCapturePov(JsonObject args) {
         JsonObject request = new JsonObject();
         request.addProperty("maxWidth", Math.max(128, Math.min(1280, optInt(args, "maxWidth", 768))));
+        request.addProperty("marks", optBool(args, "marks", false));
+        boolean outside = List.of("x", "y", "z", "side", "distance").stream().anyMatch(args::has);
+        if (outside) {
+            Vec3 place = new Vec3(reqDouble(args, "x"), reqDouble(args, "y"), reqDouble(args, "z"));
+            Vec3 camera = cameraFor(place, optString(args, "side") == null ? "south_east" : optString(args, "side"), Math.max(3, Math.min(48, optDouble(args, "distance", 16))));
+            runOnServer(() -> {
+                requireOutsideView(requirePlayer(optString(args, "player")), place);
+                return null;
+            });
+            addVec(request, "at", place);
+            addVec(request, "from", camera);
+        }
         var pending = askClient(optString(args, "player"), "capture", request);
         ClientLink.Reply reply = await(pending, 15);
         if (reply == null) return ToolCallResult.error("The player's client sent no picture within 15 seconds. The game window may be minimized.");
         if (reply.error() != null) return ToolCallResult.error(reply.error());
         if (reply.image() == null) return ToolCallResult.error("The player's client sent no picture.");
+        if (outside && !"outside the player".equals(optString(reply.json(), "camera"))) {
+            return ToolCallResult.error("The agy-terminal in the player's game is older than 3.1 and has no outside view. Tell them to update it, or stand where the build can be seen and leave out x, y and z.");
+        }
         JsonObject out = runOnServer(() -> {
             ServerPlayer player = requirePlayer(optString(args, "player"));
             JsonObject about = new JsonObject();
@@ -228,12 +278,28 @@ public final class VisionTools extends ToolSet {
             about.addProperty("yaw", Math.round(player.getYRot() * 10.0) / 10.0);
             about.addProperty("pitch", Math.round(player.getXRot() * 10.0) / 10.0);
             about.addProperty("facing", player.getDirection().getName());
-            JsonObject target = lookingAt(player);
+            JsonObject target = outside ? null : lookingAt(player);
             if (target != null) about.add("lookingAt", target);
             return about;
         });
         reply.json().entrySet().forEach(e -> out.add(e.getKey(), e.getValue()));
         return ToolCallResult.image(out, reply.image());
+    }
+
+    /** It sees what the player cannot see from where they stand, so not everybody may use it in survival. */
+    private static void requireOutsideView(ServerPlayer player, Vec3 place) {
+        if (!player.isCreative() && !player.isSpectator() && !player.createCommandSourceStack().permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)) {
+            throw new IllegalArgumentException("The view from outside is only for ops, creative and spectator mode. Without x, y and z this shows what the player sees.");
+        }
+        if (!place.closerThan(player.position(), MAX_VIEW_RANGE)) {
+            throw new IllegalArgumentException("This place is more than " + MAX_VIEW_RANGE + " blocks from the player. Go closer first.");
+        }
+    }
+
+    private static void addVec(JsonObject out, String name, Vec3 vec) {
+        out.addProperty(name + "X", vec.x);
+        out.addProperty(name + "Y", vec.y);
+        out.addProperty(name + "Z", vec.z);
     }
 
     private ToolCallResult toolRecentEvents(JsonObject args) {

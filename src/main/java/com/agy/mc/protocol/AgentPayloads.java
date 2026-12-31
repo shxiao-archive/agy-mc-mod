@@ -17,6 +17,8 @@ import java.util.List;
  */
 public final class AgentPayloads {
     private static final int MAX_JSON = 16384;
+    /** A response with id 0 and this text answers nothing: the player pressed the key that stops the AI. */
+    public static final String STOP_KEY = "{\"event\":\"player_stop\"}";
 
     private AgentPayloads() {}
 

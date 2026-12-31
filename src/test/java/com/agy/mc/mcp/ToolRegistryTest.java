@@ -22,11 +22,11 @@ class ToolRegistryTest {
             "get_situational_state", "capture_pov", "get_recent_events", "watch_events", "get_player_info",
             "unionclef_command", "unionclef_status", "mine_block", "attack_entity",
             "walk_to", "move_player", "stop_player_control", "look_at", "teleport_player", "mount_entity", "dismount", "use_item", "interact_entity",
-            "manage_container", "select_hotbar_slot", "move_inventory_item", "swap_hands", "drop_item",
-            "get_server_status", "get_block_at", "get_blocks_in_area", "get_nearby_entities", "find_blocks", "set_block",
+            "manage_container", "manage_waypoints", "find_stored_items", "select_hotbar_slot", "move_inventory_item", "swap_hands", "drop_item",
+            "get_server_status", "get_block_at", "get_blocks_in_area", "get_nearby_entities", "find_blocks", "set_block", "list_schematics",
             "run_command", "send_chat_message", "send_title", "give_item");
 
-    private final MinecraftMcpTools tools = new MinecraftMcpTools(new ToolEnv(null, new AgyConfig(), null, null, null, null));
+    private final MinecraftMcpTools tools = new MinecraftMcpTools(new ToolEnv(null, new AgyConfig(), null, null, null, null, null));
 
     @Test
     void offersExactlyTheDocumentedTools() {
@@ -42,7 +42,7 @@ class ToolRegistryTest {
     /** They tell the model which tools to use, so a tool that is gone must not stay in them. */
     @Test
     void ruleTextsNameNoToolThatIsGone() throws Exception {
-        for (String file : List.of("scripts/agy-mc-bridge.py", "src/main/java/com/agy/mc/session/AgySessionManager.java",
+        for (String file : List.of("scripts/minecraft-playbook.md",
                 "src/main/java/com/agy/mc/mcp/MinecraftMcpServer.java")) {
             String text = Files.readString(Path.of(file));
             for (String gone : List.of("collect_resource", "craft_item", "smelt_item", "engage_combat", "eat_food", "player_action", "follow_entity",
@@ -50,6 +50,21 @@ class ToolRegistryTest {
                 assertFalse(text.contains(gone), file + " still mentions " + gone);
             }
         }
+    }
+
+    /** Everything in the playbook that looks like a tool or a parameter is one. */
+    @Test
+    void thePlaybookNamesOnlyWhatExists() throws Exception {
+        Set<String> known = new HashSet<>(Set.of("player_stop")); // an event
+        for (JsonElement element : tools.listTools()) {
+            known.add(element.getAsJsonObject().get("name").getAsString());
+            known.addAll(element.getAsJsonObject().getAsJsonObject("inputSchema").getAsJsonObject("properties").keySet());
+        }
+        var words = java.util.regex.Pattern.compile("`([a-z]+(?:_[a-z]+)+|[a-z]+[A-Z][A-Za-z]+)`").matcher(Files.readString(Path.of("scripts/minecraft-playbook.md")));
+        Set<String> unknown = new TreeSet<>(words.results().map(m -> m.group(1)).toList());
+        unknown.removeAll(known);
+        unknown.removeAll(Set.of("urgentAlerts", "minutesAgo")); // parts of results
+        assertEquals(Set.of(), unknown);
     }
 
     @Test
