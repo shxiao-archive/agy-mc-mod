@@ -15,6 +15,8 @@ Protocol (length-prefixed binary frames over 127.0.0.1 TCP):
     'A' (0x41): Auth & spawn JSON:
         {"token","cols","rows","mcpUrl","mcpToken","extraArgs",
          "playerName","isolatePlayerWorkspaces","projectTarget"}
+    'U' (0x55): Auth & trigger agy CLI update JSON:
+        {"token"}
     'I' (0x49): Raw stdin bytes to PTY
     'R' (0x52): Resize: 4 bytes (uint16 cols, uint16 rows)
     'K' (0x4B): Kill / terminate PTY session
@@ -22,6 +24,8 @@ Protocol (length-prefixed binary frames over 127.0.0.1 TCP):
     'O' (0x4F): Raw stdout/stderr bytes from PTY
     'E' (0x45): Session exited (4 bytes int32 exit code)
     'X' (0x58): Error message UTF-8
+    'U' (0x55): Update result JSON:
+        {"ok","updated","skipped","before","after","message"}
 """
 
 import argparse
@@ -235,6 +239,227 @@ def end_session_processes(proc: subprocess.Popen, cgroup: Path | None) -> None:
             time.sleep(0.1)
 
 
+def first_non_empty_line(text: str) -> str:
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return ""
+
+
+def summarize_output(text: str, limit: int = 240) -> str:
+    line = first_non_empty_line(text)
+    return line if len(line) <= limit else line[:limit] + "..."
+
+
+class AgyUpdater:
+    """Runs `agy update` on startup and on a schedule, deferring while PTY sessions are active."""
+
+    def __init__(
+        self,
+        agy_bin: str,
+        enabled: bool = True,
+        interval_hours: float = 6.0,
+        timeout_seconds: float = 120.0,
+    ) -> None:
+        self.agy_bin = agy_bin
+        self.enabled = enabled
+        self.interval_seconds = max(0.0, float(interval_hours) * 3600.0)
+        self.timeout_seconds = max(1.0, float(timeout_seconds))
+        self._state_lock = threading.Lock()
+        self._update_lock = threading.Lock()
+        self._active_sessions = 0
+        self._pending_auto = False
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if not self.enabled or self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._loop, name="agy-auto-update", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def session_started(self) -> None:
+        with self._state_lock:
+            self._active_sessions += 1
+
+    def session_ended(self) -> None:
+        wake = False
+        with self._state_lock:
+            self._active_sessions = max(0, self._active_sessions - 1)
+            if self._active_sessions == 0 and self._pending_auto:
+                wake = True
+        if wake:
+            self._wake.set()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self.run_update(automatic=True)
+            if self.interval_seconds <= 0:
+                with self._state_lock:
+                    if not self._pending_auto:
+                        return
+                self._wake.wait()
+                self._wake.clear()
+                continue
+            deadline = time.monotonic() + self.interval_seconds
+            while not self._stop.is_set():
+                with self._state_lock:
+                    retry_now = self._pending_auto and self._active_sessions == 0
+                if retry_now:
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._wake.wait(timeout=remaining)
+                self._wake.clear()
+
+    def run_update(self, automatic: bool = False) -> dict:
+        if automatic:
+            with self._state_lock:
+                if self._active_sessions > 0:
+                    self._pending_auto = True
+                    active = self._active_sessions
+                    log(f"[auto-update] Deferred agy CLI update while {active} session(s) are active")
+                    return {
+                        "ok": True,
+                        "updated": False,
+                        "skipped": True,
+                        "before": "",
+                        "after": "",
+                        "message": "Deferred while sessions are active.",
+                    }
+        if not self._update_lock.acquire(blocking=False):
+            return {
+                "ok": True,
+                "updated": False,
+                "skipped": True,
+                "before": "",
+                "after": "",
+                "message": "agy CLI 更新正在进行中，请稍候。",
+            }
+        try:
+            with self._state_lock:
+                self._pending_auto = False
+            result = self._execute_update()
+            prefix = "[auto-update]" if automatic else "[update]"
+            if not result["ok"]:
+                log(f"{prefix} agy CLI update failed: {result['message']}")
+            else:
+                log(f"{prefix} {result['message']}")
+            return result
+        finally:
+            self._update_lock.release()
+
+    def _execute_update(self) -> dict:
+        resolved = shutil.which(self.agy_bin) or os.path.expanduser(self.agy_bin)
+        if not resolved or not os.path.exists(resolved):
+            return {
+                "ok": False,
+                "updated": False,
+                "skipped": False,
+                "before": "",
+                "after": "",
+                "message": f"Cannot find agy binary: {self.agy_bin}",
+            }
+
+        before = self._read_version(resolved)
+        code, output, timed_out, err = self._run_cmd([resolved, "update"], self.timeout_seconds)
+        if timed_out:
+            return {
+                "ok": False,
+                "updated": False,
+                "skipped": False,
+                "before": before,
+                "after": "",
+                "message": f"agy update timed out after {self.timeout_seconds:.0f}s",
+            }
+        if err is not None:
+            return {
+                "ok": False,
+                "updated": False,
+                "skipped": False,
+                "before": before,
+                "after": "",
+                "message": f"Failed to run '{resolved} update': {err}",
+            }
+        if code != 0:
+            detail = summarize_output(output)
+            msg = f"agy update exited with code {code}" + (f": {detail}" if detail else "")
+            return {
+                "ok": False,
+                "updated": False,
+                "skipped": False,
+                "before": before,
+                "after": "",
+                "message": msg,
+            }
+
+        after = self._read_version(resolved)
+        updated = bool(before and after and before != after)
+        if updated:
+            msg = f"Updated agy CLI: {before} -> {after}"
+        elif after:
+            msg = f"agy CLI is up to date ({after})"
+        else:
+            detail = summarize_output(output)
+            msg = detail or "agy update completed"
+        return {
+            "ok": True,
+            "updated": updated,
+            "skipped": False,
+            "before": before,
+            "after": after,
+            "message": msg,
+        }
+
+    def _read_version(self, resolved: str) -> str:
+        code, output, timed_out, err = self._run_cmd([resolved, "--version"], min(10.0, self.timeout_seconds))
+        if timed_out or err is not None or code != 0:
+            return ""
+        return first_non_empty_line(output)
+
+    @staticmethod
+    def _run_cmd(cmd: list[str], timeout: float) -> tuple[int, str, bool, str | None]:
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=True,
+                close_fds=True,
+            )
+            out, _ = proc.communicate(timeout=timeout)
+            return proc.returncode, out or "", False, None
+        except subprocess.TimeoutExpired:
+            if proc is not None:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    proc.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        pass
+            return -1, "", True, None
+        except OSError as exc:
+            return -1, "", False, str(exc)
+
+
 def handle_client(
     conn: socket.socket,
     expected_token: str,
@@ -242,6 +467,7 @@ def handle_client(
     workspace_root: Path,
     allowed_roots: list[Path],
     default_extra_args: list[str],
+    updater: AgyUpdater,
 ) -> None:
     send_lock = threading.Lock()
     master_fd = None
@@ -249,11 +475,12 @@ def handle_client(
     cgroup = None
     reader = None
     session = ""
+    session_counted = False
     started = time.monotonic()
     conn.settimeout(10)
     try:
         frame_type, length = struct.unpack(">BI", recv_exact(conn, 5))
-        if frame_type != ord("A") or length > 65536:
+        if frame_type not in (ord("A"), ord("U")) or length > 65536:
             send_frame(conn, send_lock, ord("X"), b"Invalid handshake frame")
             return
         hello = json.loads(recv_exact(conn, length).decode("utf-8"))
@@ -262,6 +489,11 @@ def handle_client(
             send_frame(conn, send_lock, ord("X"), b"Authentication failed: bridgeToken mismatch")
             return
         conn.settimeout(None)
+
+        if frame_type == ord("U"):
+            result = updater.run_update(automatic=False)
+            send_frame(conn, send_lock, ord("U"), json.dumps(result, ensure_ascii=False).encode("utf-8"))
+            return
 
         cols = int(hello.get("cols", 110))
         rows = int(hello.get("rows", 30))
@@ -322,6 +554,8 @@ def handle_client(
         if cgroup is not None:
             join = 'echo 0 > "$0/cgroup.procs"; exec "$@"'
             cmd = ["/bin/sh", "-c", join, str(cgroup)] + cmd
+        updater.session_started()
+        session_counted = True
         proc = subprocess.Popen(
             cmd,
             stdin=slave_fd,
@@ -419,6 +653,8 @@ def handle_client(
                 reader.join(timeout=5)
             how = f"agy exited with code {exited}" if exited is not None else "closed by the game"
             log(f"Session ended after {time.monotonic() - started:.0f}s ({how}): {session}")
+        if session_counted:
+            updater.session_ended()
         if master_fd is not None:
             try:
                 os.close(master_fd)
@@ -461,6 +697,24 @@ def main() -> None:
         default=[],
         help="Extra CLI flag passed to agy by default (repeatable)",
     )
+    parser.add_argument(
+        "--auto-update",
+        action=argparse.BooleanOptionalAction,
+        default=os.environ.get("AGY_MC_AUTO_UPDATE", "1").lower() not in ("0", "false", "no"),
+        help="Automatically run `agy update` on startup and periodically when idle (default: enabled)",
+    )
+    parser.add_argument(
+        "--update-interval-hours",
+        type=float,
+        default=6.0,
+        help="Hours between background `agy update` checks (0 = startup only)",
+    )
+    parser.add_argument(
+        "--update-timeout",
+        type=float,
+        default=120.0,
+        help="Timeout in seconds for a single `agy update` run",
+    )
     parser.add_argument("--mcp-stdio", action="store_true", help="Run as the MCP relay agy launches")
     args = parser.parse_args()
     if args.mcp_stdio:
@@ -477,13 +731,22 @@ def main() -> None:
     else:
         allowed_roots.append(Path.home().resolve())
 
+    updater = AgyUpdater(
+        agy_bin=args.agy,
+        enabled=args.auto_update,
+        interval_hours=args.update_interval_hours,
+        timeout_seconds=args.update_timeout,
+    )
+    updater.start()
+
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((args.host, args.port))
     srv.listen(16)
     print(
         f"[agy-mc-bridge] Listening on {args.host}:{args.port} "
-        f"(agy={args.agy}, workspace={workspace_root}, allowed_roots={[str(r) for r in allowed_roots]})",
+        f"(agy={args.agy}, auto_update={args.auto_update}, interval_h={args.update_interval_hours:g}, "
+        f"workspace={workspace_root}, allowed_roots={[str(r) for r in allowed_roots]})",
         flush=True,
     )
 
@@ -492,13 +755,14 @@ def main() -> None:
             conn, _ = srv.accept()
             t = threading.Thread(
                 target=handle_client,
-                args=(conn, args.token, args.agy, workspace_root, allowed_roots, list(args.extra_arg)),
+                args=(conn, args.token, args.agy, workspace_root, allowed_roots, list(args.extra_arg), updater),
                 daemon=True,
             )
             t.start()
     except KeyboardInterrupt:
         print("\n[agy-mc-bridge] Shutting down.", flush=True)
     finally:
+        updater.stop()
         srv.close()
 
 

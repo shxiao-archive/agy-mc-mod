@@ -10,13 +10,13 @@ Minecraft **26.2 (Fabric)** 模组：在游戏内输入 `/agy` 打开终端运�
 
 环境：Minecraft `26.2` · Fabric Loader `0.20.1+` · Fabric API `0.161.2+26.2` · Java `25`
 
-- **服务端**：`agy-terminal-3.1.0.jar`，推荐搭配 `WorldEdit 7.4.5` 与 `Carpet`
-- **客户端**：`agy-terminal-3.1.0.jar` + [`unionclef-1.0.1+26.2.jar`](https://github.com/smallduuude/unionclef-26.3-native/releases/tag/v1.0.1-26.2)（独立下载；**不要**装在服务端，也不要另装独立 Baritone）
+- **服务端**：`agy-terminal-3.2.0.jar`，推荐搭配 `WorldEdit 7.4.5` 与 `Carpet`
+- **客户端**：`agy-terminal-3.2.0.jar` + [`unionclef-1.0.1+26.2.jar`](https://github.com/smallduuude/unionclef-26.3-native/releases/tag/v1.0.1-26.2)（独立下载；**不要**装在服务端，也不要另装独立 Baritone）
 
 ### 运行模式（`config/agy-terminal.json`）
 
-- **`local`（默认）**：适合单机或服务端运行用户已登录 `agy`，启动即用。
-- **`bridge`（推荐多用户服）**：将 `agyMode` 改为 `"bridge"`，用你的 Linux 用户跑桥接脚本即可连入 `/agy` 与本地 MCP（`127.0.0.1:25580`）：
+- **`local`（默认）**：适合单机或服务端运行用户已登录 `agy`，启动即用；默认开启后台自动更新 `agy` CLI（`autoUpdateAgy: true`、`autoUpdateIntervalHours: 6`，有活跃终端时延迟至空闲后执行）。
+- **`bridge`（推荐多用户服）**：将 `agyMode` 改为 `"bridge"`，用你的 Linux 用户跑桥接脚本即可连入 `/agy` 与本地 MCP（`127.0.0.1:25580`）。桥接进程默认在启动时和每 6 小时（空闲时）自动执行 `agy update`，可用 `--no-auto-update` 或 `--update-interval-hours <h>` 调整：
   ```bash
   python3 scripts/agy-mc-bridge.py --port 25581 --token "<bridgeToken>" --agy ~/.local/bin/agy --workspace ~/agy-mc-workspace
   ```
@@ -32,7 +32,7 @@ Minecraft **26.2 (Fabric)** 模组：在游戏内输入 `/agy` 打开终端运�
 
 ### 常用指令
 
-- `/agy` — 打开/重连终端（`project` 切换目录 · `auto [on|off]` 自动模式 · `restart` / `stop` / `status`）
+- `/agy` — 打开/重连终端（`project` 切换目录 · `auto [on|off]` 自动模式 · `update` 立即更新 `agy` CLI · `restart` / `stop` / `status`）
 
 <details>
 <summary>内置 36 个 MCP 工具一览</summary>

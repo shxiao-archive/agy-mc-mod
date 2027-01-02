@@ -32,6 +32,8 @@ class AgyConfigTest {
         assertEquals("b", config.bridgeToken);
         assertEquals("m", config.mcpAuthToken);
         assertEquals(32, config.maxUnloadedChunks);
+        assertTrue(config.autoUpdateAgy);
+        assertEquals(6, config.autoUpdateIntervalHours);
     }
 
     @Test

@@ -108,7 +108,7 @@ class BridgeTest(unittest.TestCase):
         self.addCleanup(self.log.close)
         self.bridge = subprocess.Popen(
             [sys.executable, "-u", str(BRIDGE), "--port", str(self.port), "--token", "secret", "--agy", str(agy),
-             "--workspace", str(self.home / "ws"), "--allowed-root", str(self.home)],
+             "--workspace", str(self.home / "ws"), "--allowed-root", str(self.home), "--no-auto-update"],
             env={**os.environ, "HOME": str(self.home)}, stdout=self.log, stderr=subprocess.STDOUT)
         self.addCleanup(self.bridge.wait)
         self.addCleanup(self.bridge.terminate)
@@ -256,6 +256,126 @@ class BridgeTest(unittest.TestCase):
         failed = relay(f"http://127.0.0.1:{free_port()}/mcp")
         self.assertEqual([7], [reply["id"] for reply in failed])
         self.assertIn("unreachable", failed[0]["error"]["message"])
+
+
+UPDATABLE_FAKE_AGY = f"""#!{sys.executable}
+import os, pathlib, sys
+state = pathlib.Path(os.environ["FAKE_AGY_STATE"])
+ver_file = state / "version.txt"
+next_file = state / "next_version.txt"
+fail_file = state / "fail.txt"
+log_file = state / "update_runs.log"
+
+if len(sys.argv) >= 2 and sys.argv[1] == "--version":
+    print(ver_file.read_text().strip(), flush=True)
+    sys.exit(0)
+if len(sys.argv) >= 2 and sys.argv[1] == "update":
+    with open(log_file, "a", encoding="utf-8") as f:
+        f.write("update\\n")
+    if fail_file.exists():
+        print(fail_file.read_text().strip(), flush=True)
+        sys.exit(2)
+    if next_file.exists():
+        ver_file.write_text(next_file.read_text().strip() + "\\n")
+    print("ok", flush=True)
+    sys.exit(0)
+
+print("READY player=" + os.environ["AGY_MC_PLAYER"], "ver=" + ver_file.read_text().strip(), "pid=%d." % os.getpid(), flush=True)
+for line in sys.stdin:
+    if line.strip() == "exit":
+        sys.exit(0)
+"""
+
+
+def send_update_frame(port: int, token: str = "secret") -> tuple[bytes, bytes]:
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as conn:
+        payload = json.dumps({"token": token}).encode("utf-8")
+        conn.sendall(b"U" + struct.pack(">I", len(payload)) + payload)
+        header = conn.recv(5, socket.MSG_WAITALL)
+        size = struct.unpack(">I", header[1:])[0]
+        return header[:1], conn.recv(size, socket.MSG_WAITALL) if size else b""
+
+
+class AutoUpdateTest(unittest.TestCase):
+    def start_bridge(self, *extra_args: str, initial_version: str = "1.6.5", next_version: str = "1.6.7"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        state = home / "state"
+        state.mkdir()
+        (state / "version.txt").write_text(initial_version + "\n")
+        (state / "next_version.txt").write_text(next_version + "\n")
+        agy = home / "agy"
+        agy.write_text(UPDATABLE_FAKE_AGY)
+        agy.chmod(0o755)
+        port = free_port()
+        log_path = home / "bridge.log"
+        log_file = open(log_path, "w+")
+        self.addCleanup(log_file.close)
+        proc = subprocess.Popen(
+            [sys.executable, "-u", str(BRIDGE), "--port", str(port), "--token", "secret", "--agy", str(agy),
+             "--workspace", str(home / "ws"), "--allowed-root", str(home), *extra_args],
+            env={**os.environ, "HOME": str(home), "FAKE_AGY_STATE": str(state)},
+            stdout=log_file, stderr=subprocess.STDOUT,
+        )
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.terminate)
+        self.assertTrue(wait_until(lambda: "listening" in log_path.read_text().lower()), log_path.read_text())
+        return port, state, log_path
+
+    def test_auto_update_on_startup_and_manual_update_frame(self):
+        port, state, log_path = self.start_bridge("--auto-update", "--update-interval-hours", "0")
+        self.assertTrue(wait_until(lambda: (state / "version.txt").read_text().strip() == "1.6.7"), log_path.read_text())
+        self.assertIn("Updated agy CLI: 1.6.5 -> 1.6.7", log_path.read_text())
+
+        kind, payload = send_update_frame(port, "secret")
+        self.assertEqual(b"U", kind)
+        res = json.loads(payload.decode("utf-8"))
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["updated"])
+        self.assertEqual("1.6.7", res["after"])
+
+        (state / "next_version.txt").write_text("1.6.8\n")
+        kind, payload = send_update_frame(port, "secret")
+        self.assertEqual(b"U", kind)
+        res = json.loads(payload.decode("utf-8"))
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["updated"])
+        self.assertEqual(("1.6.7", "1.6.8"), (res["before"], res["after"]))
+
+        kind, payload = send_update_frame(port, "wrong")
+        self.assertEqual(b"X", kind)
+        self.assertIn(b"bridgeToken mismatch", payload)
+
+    def test_periodic_update_defers_during_active_session_and_runs_when_idle(self):
+        port, state, log_path = self.start_bridge(
+            "--auto-update", "--update-interval-hours", "0.0001", initial_version="1.6.5", next_version="1.6.6"
+        )
+        self.assertTrue(wait_until(lambda: (state / "version.txt").read_text().strip() == "1.6.6"), log_path.read_text())
+
+        (state / "next_version.txt").write_text("1.6.7\n")
+        session = Session(port, playerName="Alice")
+        self.assertIn("ver=1.6.6", session.until("."))
+
+        self.assertTrue(wait_until(lambda: "Deferred agy CLI update" in log_path.read_text()), log_path.read_text())
+        self.assertEqual("1.6.6", (state / "version.txt").read_text().strip())
+
+        session.send(b"K")
+        self.assertTrue(wait_until(lambda: (state / "version.txt").read_text().strip() == "1.6.7"), log_path.read_text())
+
+    def test_failed_update_does_not_break_sessions(self):
+        port, state, _ = self.start_bridge("--no-auto-update")
+        (state / "fail.txt").write_text("mirror down\n")
+        kind, payload = send_update_frame(port, "secret")
+        self.assertEqual(b"U", kind)
+        res = json.loads(payload.decode("utf-8"))
+        self.assertFalse(res["ok"])
+        self.assertIn("code 2", res["message"])
+        self.assertIn("mirror down", res["message"])
+
+        session = Session(port, playerName="Alice")
+        self.assertIn("READY player=Alice ver=1.6.5", session.until("."))
+        session.send(b"K")
 
 
 if __name__ == "__main__":

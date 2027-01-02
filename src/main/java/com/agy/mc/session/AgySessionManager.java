@@ -160,6 +160,7 @@ public class AgySessionManager {
     /** Sessions still connecting. Removing an entry cancels that start. */
     private final Map<UUID, Starting> starting = new ConcurrentHashMap<>();
     private final Map<UUID, PlayerProject> playerProjects = new ConcurrentHashMap<>();
+    private volatile Runnable onSessionsIdle;
 
     public AgySessionManager(MinecraftServer server, Path serverDir, Path configDir,
                              AgyConfig config, MinecraftMcpServer mcpServer) {
@@ -169,6 +170,17 @@ public class AgySessionManager {
         this.config = config;
         this.mcpServer = mcpServer;
         loadPlayerProjects();
+    }
+
+    public void setOnSessionsIdle(Runnable callback) {
+        this.onSessionsIdle = callback;
+    }
+
+    private void notifyIfIdle() {
+        Runnable cb = onSessionsIdle;
+        if (cb != null && starting.isEmpty() && getActiveSessionCount() == 0) {
+            cb.run();
+        }
     }
 
     public boolean hasActiveSession(UUID playerId) {
@@ -425,6 +437,7 @@ public class AgySessionManager {
         }
         if (s != null) {
             s.close();
+            notifyIfIdle();
         }
     }
 
@@ -759,7 +772,9 @@ public class AgySessionManager {
                 }
             } finally {
                 close();
-                sessions.remove(playerId, this);
+                if (sessions.remove(playerId, this)) {
+                    notifyIfIdle();
+                }
             }
         }
 

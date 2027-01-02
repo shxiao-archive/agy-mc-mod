@@ -6,6 +6,7 @@ import com.agy.mc.config.AgyConfig;
 import com.agy.mc.mcp.MinecraftMcpServer;
 import com.agy.mc.network.TerminalPayloads;
 import com.agy.mc.session.AgySessionManager;
+import com.agy.mc.session.AgyUpdater;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
@@ -35,6 +36,7 @@ public final class AgyCommand {
                 .then(Commands.literal("restart").executes(ctx -> openTerminal(ctx.getSource(), true)))
                 .then(Commands.literal("stop").executes(ctx -> stopTerminal(ctx.getSource())))
                 .then(Commands.literal("status").executes(ctx -> showStatus(ctx.getSource())))
+                .then(Commands.literal("update").executes(ctx -> updateCli(ctx.getSource())))
                 .then(Commands.literal("auto")
                         .executes(ctx -> showAuto(ctx.getSource()))
                         .then(Commands.literal("on").executes(ctx -> setAuto(ctx.getSource(), true)))
@@ -208,6 +210,64 @@ public final class AgyCommand {
         return 1;
     }
 
+    private static int updateCli(CommandSourceStack source) {
+        AgyUpdater updater = AgyTerminalMod.getUpdater();
+        AgyConfig cfg = AgyTerminalMod.getConfig();
+        if (updater == null || cfg == null) {
+            source.sendFailure(Component.literal("[Agy] Updater is not initialized."));
+            return 0;
+        }
+        if (cfg.loadError != null) {
+            source.sendFailure(Component.literal("[Agy] config/agy-terminal.json 损坏，无法更新: " + cfg.loadError));
+            return 0;
+        }
+        if (updater.isUpdating()) {
+            source.sendSuccess(() -> Component.literal("[Agy] agy CLI 更新正在进行中，请稍候。").withStyle(ChatFormatting.YELLOW), false);
+            return 1;
+        }
+
+        source.sendSuccess(() -> Component.literal("[Agy] 正在检查并更新 agy CLI...").withStyle(ChatFormatting.GRAY), false);
+        var server = source.getServer();
+        ServerPlayer caller = source.getPlayer();
+        java.util.UUID callerId = caller != null ? caller.getUUID() : null;
+
+        Thread.ofVirtual().name("agy-cmd-update").start(() -> {
+            AgyUpdater.UpdateResult res = updater.updateNow();
+            server.execute(() -> {
+                CommandSourceStack replyTarget = source;
+                ServerPlayer onlinePlayer = callerId != null ? server.getPlayerList().getPlayer(callerId) : null;
+                if (callerId != null) {
+                    if (onlinePlayer == null) return;
+                    replyTarget = onlinePlayer.createCommandSourceStack();
+                }
+
+                if (!res.ok()) {
+                    replyTarget.sendFailure(Component.literal("[Agy] agy CLI 更新失败: " + res.message()));
+                    return;
+                }
+                if (res.skipped()) {
+                    replyTarget.sendSuccess(() -> Component.literal("[Agy] " + res.message()).withStyle(ChatFormatting.YELLOW), false);
+                    return;
+                }
+                if (res.updated()) {
+                    String ver = (!res.beforeVersion().isEmpty() && !res.afterVersion().isEmpty())
+                            ? res.beforeVersion() + " -> " + res.afterVersion()
+                            : res.message();
+                    AgySessionManager mgr = AgyTerminalMod.getSessionManager();
+                    boolean hasActive = onlinePlayer != null && mgr != null && mgr.hasActiveSession(onlinePlayer.getUUID());
+                    String hint = hasActive ? "（当前终端正在运行，执行 /agy restart 后生效）" : "";
+                    replyTarget.sendSuccess(() -> Component.literal("[Agy] agy CLI 已更新: " + ver + hint)
+                            .withStyle(ChatFormatting.GREEN), false);
+                } else {
+                    String ver = !res.afterVersion().isEmpty() ? " (" + res.afterVersion() + ")" : "";
+                    replyTarget.sendSuccess(() -> Component.literal("[Agy] agy CLI 已是最新版本" + ver + "。")
+                            .withStyle(ChatFormatting.GREEN), false);
+                }
+            });
+        });
+        return 1;
+    }
+
     private static int showStatus(CommandSourceStack source) {
         AgyConfig cfg = AgyTerminalMod.getConfig();
         MinecraftMcpServer mcp = AgyTerminalMod.getMcpServer();
@@ -227,6 +287,23 @@ public final class AgyCommand {
                 ? " (" + cfg.bridgeHost + ":" + cfg.bridgePort + ")"
                 : " (" + cfg.agyCommand + ")")).withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal("• Active PTY Sessions: " + active).withStyle(ChatFormatting.GRAY), false);
+        AgyUpdater updater = AgyTerminalMod.getUpdater();
+        String autoUpdateDesc;
+        if ("bridge".equalsIgnoreCase(cfg.agyMode)) {
+            autoUpdateDesc = "由 bridge 管理（/agy update 可手动触发）";
+        } else if (!cfg.autoUpdateAgy) {
+            autoUpdateDesc = "OFF";
+        } else if (cfg.autoUpdateIntervalHours > 0) {
+            autoUpdateDesc = "ON (每 " + cfg.autoUpdateIntervalHours + " 小时)";
+        } else {
+            autoUpdateDesc = "ON (仅启动时)";
+        }
+        AgyUpdater.UpdateResult last = updater != null ? updater.getLastResult() : null;
+        if (last != null && !last.afterVersion().isEmpty()) {
+            autoUpdateDesc += " | CLI " + last.afterVersion();
+        }
+        final String finalAutoUpdateDesc = autoUpdateDesc;
+        source.sendSuccess(() -> Component.literal("• Auto-Update: " + finalAutoUpdateDesc).withStyle(ChatFormatting.GRAY), false);
         source.sendSuccess(() -> Component.literal("• MCP: " + (mcpUp ? "运行中 @ " + mcp.getEndpointUrl() + " (" + AgyTerminalMod.getToolCount() + " tools)" : "未启动"))
                 .withStyle(mcpUp ? ChatFormatting.GREEN : ChatFormatting.RED), false);
         if (mcpUp) {

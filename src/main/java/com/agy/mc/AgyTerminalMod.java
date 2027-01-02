@@ -14,6 +14,7 @@ import com.agy.mc.mcp.tools.ToolEnv;
 import com.agy.mc.network.TerminalPayloads;
 import com.agy.mc.protocol.AgentPayloads;
 import com.agy.mc.session.AgySessionManager;
+import com.agy.mc.session.AgyUpdater;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -37,6 +38,7 @@ public class AgyTerminalMod implements ModInitializer {
     private static volatile AgyConfig config;
     private static volatile MinecraftMcpServer mcpServer;
     private static volatile AgySessionManager sessionManager;
+    private static volatile AgyUpdater updater;
     private static volatile MinecraftMcpTools tools;
     private static volatile EventFeed events;
     private static volatile ClientLink clientLink;
@@ -155,6 +157,14 @@ public class AgyTerminalMod implements ModInitializer {
             Path gameDir = FabricLoader.getInstance().getGameDir();
             Path configDir = FabricLoader.getInstance().getConfigDir();
             sessionManager = new AgySessionManager(server, gameDir, configDir, config, mcpServer);
+            updater = new AgyUpdater(config, () -> {
+                AgySessionManager mgr = sessionManager;
+                return mgr == null ? 0 : mgr.getActiveSessionCount();
+            });
+            sessionManager.setOnSessionsIdle(updater::onSessionsIdle);
+            if (config.loadError == null) {
+                updater.start();
+            }
             try {
                 sessionManager.prepareLocalWorkspace();
             } catch (Exception e) {
@@ -178,6 +188,10 @@ public class AgyTerminalMod implements ModInitializer {
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            if (updater != null) {
+                updater.stop();
+                updater = null;
+            }
             if (sessionManager != null) {
                 sessionManager.shutdownAll();
                 sessionManager = null;
@@ -244,5 +258,9 @@ public class AgyTerminalMod implements ModInitializer {
 
     public static AgySessionManager getSessionManager() {
         return sessionManager;
+    }
+
+    public static AgyUpdater getUpdater() {
+        return updater;
     }
 }

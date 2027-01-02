@@ -36,6 +36,16 @@ public class AgyConfig {
     public String workspaceDir = "agy-workspace";
 
     /**
+     * Automatically run `agy update` in the background (local mode; bridge mode uses bridge CLI flags).
+     */
+    public boolean autoUpdateAgy = true;
+
+    /**
+     * Hours between background `agy update` checks in local mode (0 = check once on server start).
+     */
+    public int autoUpdateIntervalHours = 6;
+
+    /**
      * When true, each player's default workspace is isolated under <workspaceRoot>/players/<playerName>/.
      */
     public boolean isolatePlayerWorkspaces = true;
